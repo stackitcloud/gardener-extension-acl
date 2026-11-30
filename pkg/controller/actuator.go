@@ -31,6 +31,7 @@ import (
 	v1beta1constants "github.com/gardener/gardener/pkg/apis/core/v1beta1/constants"
 	extensionsv1alpha1 "github.com/gardener/gardener/pkg/apis/extensions/v1alpha1"
 	"github.com/gardener/gardener/pkg/chartrenderer"
+	"github.com/gardener/gardener/pkg/client/kubernetes"
 	"github.com/gardener/gardener/pkg/utils/chart"
 	"github.com/gardener/gardener/pkg/utils/managedresources"
 	"github.com/go-logr/logr"
@@ -45,6 +46,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/serializer"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
 	"github.com/stackitcloud/gardener-extension-acl/charts"
@@ -287,6 +289,10 @@ func (a *actuator) Restore(ctx context.Context, log logr.Logger, ex *extensionsv
 
 // Migrate the Extension resource.
 func (a *actuator) Migrate(ctx context.Context, log logr.Logger, ex *extensionsv1alpha1.Extension) error {
+	namespace := ex.GetNamespace()
+	if err := managedresources.SetKeepObjects(ctx, a.client, namespace, ResourceNameSeed, true); err != nil {
+		return client.IgnoreNotFound(err)
+	}
 	return a.Delete(ctx, log, ex)
 }
 
@@ -326,6 +332,16 @@ func (a *actuator) createSeedResources(
 		return err
 	}
 
+	ownerNamespace := &corev1.Namespace{}
+	if err := a.client.Get(ctx, client.ObjectKey{Name: namespace}, ownerNamespace); err != nil {
+		return fmt.Errorf("failed to get namespace %q: %w", namespace, err)
+	}
+	ownerNamespaceGVK, err := apiutil.GVKForObject(ownerNamespace, kubernetes.SeedScheme)
+	if err != nil {
+		return fmt.Errorf("failed to get GVK for namespace %q: %w", ownerNamespace.Name, err)
+	}
+	namespaceOwnerRef := metav1.NewControllerRef(ownerNamespace, ownerNamespaceGVK)
+
 	ingressGroups, err := a.findIngressGatewayGroups(ctx, log, namespace, helper.GetSeedIngressDomain(cluster.Seed))
 	if err != nil {
 		return err
@@ -349,6 +365,7 @@ func (a *actuator) createSeedResources(
 	cfg := map[string]interface{}{
 		"shootName":                cluster.Shoot.Status.TechnicalID,
 		"targetNamespace":          istioNamespace,
+		"namespaceOwnerRef":        namespaceOwnerRef,
 		"apiEnvoyFilterSpec":       apiEnvoyFilterSpec,
 		"vpnEnvoyFilterSpec":       vpnEnvoyFilterSpec,
 		"httpProxyEnvoyFilterSpec": httpProxyEnvoyFilterSpec,

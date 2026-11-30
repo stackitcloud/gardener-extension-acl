@@ -1,1 +1,15 @@
-# TODO
+shootName: "shoot--my-project--my-shoot"
+targetNamespace: "istio-ingress"
+
+namespaceOwnerRef:
+  apiVersion: v1
+  kind: Namespace
+  name: "shoot--my-project--my-shoot"
+  uid: "b0c15723-bf5b-4552-af46-bf3280bd0c70"
+  blockOwnerDeletion: true
+  controller: true
+
+apiEnvoyFilterSpec: {}
+vpnEnvoyFilterSpec: {}
+httpProxyEnvoyFilterSpec: {}
+ingressEnvoyFilterSpecs: []
