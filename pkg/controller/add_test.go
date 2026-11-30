@@ -21,6 +21,7 @@ import (
 	extensionsv1alpha1 "github.com/gardener/gardener/pkg/apis/extensions/v1alpha1"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	istionetworkingv1beta1 "istio.io/client-go/pkg/apis/networking/v1beta1"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 )
@@ -85,6 +86,38 @@ var _ = Describe("infrastructurePredicate", func() {
 			newInfra.Status.LastOperation = &gardencorev1beta1.LastOperation{Progress: 42}
 
 			Expect(p.Update(event.TypedUpdateEvent[*extensionsv1alpha1.Infrastructure]{ObjectNew: newInfra, ObjectOld: infra})).To(BeFalse())
+		})
+	})
+})
+
+var _ = Describe("gatewayPredicate", func() {
+	var p predicate.TypedPredicate[*istionetworkingv1beta1.Gateway]
+
+	BeforeEach(func() {
+		p = gatewayPredicate()
+	})
+
+	Describe("#Create", func() {
+		It("should return true", func() {
+			Expect(p.Create(event.TypedCreateEvent[*istionetworkingv1beta1.Gateway]{})).To(BeTrue())
+		})
+	})
+
+	Describe("#Update", func() {
+		It("should return false", func() {
+			Expect(p.Update(event.TypedUpdateEvent[*istionetworkingv1beta1.Gateway]{})).To(BeFalse())
+		})
+	})
+
+	Describe("#Delete", func() {
+		It("should return false", func() {
+			Expect(p.Delete(event.TypedDeleteEvent[*istionetworkingv1beta1.Gateway]{})).To(BeFalse())
+		})
+	})
+
+	Describe("#Generic", func() {
+		It("should return false", func() {
+			Expect(p.Generic(event.TypedGenericEvent[*istionetworkingv1beta1.Gateway]{})).To(BeFalse())
 		})
 	})
 })

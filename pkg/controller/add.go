@@ -22,6 +22,7 @@ import (
 	extensionscontroller "github.com/gardener/gardener/extensions/pkg/controller"
 	"github.com/gardener/gardener/extensions/pkg/controller/extension"
 	extensionsv1alpha1 "github.com/gardener/gardener/pkg/apis/extensions/v1alpha1"
+	istionetworkingv1beta1 "istio.io/client-go/pkg/apis/networking/v1beta1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/event"
@@ -74,7 +75,7 @@ func AddToManagerWithOptions(ctx context.Context, mgr manager.Manager, opts *Add
 		Predicates:        extension.DefaultPredicates(ctx, mgr, DefaultAddOptions.IgnoreOperationAnnotation),
 		Type:              Type,
 		ExtensionClasses:  []extensionsv1alpha1.ExtensionClass{opts.ExtensionClass},
-		WatchBuilder:      watchInfrastructure(mgr),
+		WatchBuilder:      extensionscontroller.NewWatchBuilder(append(watchInfrastructure(mgr), watchGateways(mgr)...)...),
 	})
 }
 
@@ -101,7 +102,43 @@ func infrastructurePredicate() predicate.TypedFuncs[*extensionsv1alpha1.Infrastr
 	}
 }
 
-// watchInfrastructure watches for Infrastructure changes and triggers the Extension reconciliation.
+func gatewayPredicate() predicate.TypedFuncs[*istionetworkingv1beta1.Gateway] {
+	return predicate.TypedFuncs[*istionetworkingv1beta1.Gateway]{
+		CreateFunc: func(_ event.TypedCreateEvent[*istionetworkingv1beta1.Gateway]) bool {
+			return true
+		},
+		UpdateFunc: func(_ event.TypedUpdateEvent[*istionetworkingv1beta1.Gateway]) bool {
+			return false
+		},
+		DeleteFunc: func(_ event.TypedDeleteEvent[*istionetworkingv1beta1.Gateway]) bool {
+			return false
+		},
+		GenericFunc: func(_ event.TypedGenericEvent[*istionetworkingv1beta1.Gateway]) bool {
+			return false
+		},
+	}
+}
+
+// watchGateways watches for Gateway creates in shoot namespaces and triggers
+// the Extension reconciliation so that new Gateways are not missed.
+func watchGateways(mgr manager.Manager) extensionscontroller.WatchBuilder {
+	mapFunc := func(_ context.Context, gw *istionetworkingv1beta1.Gateway) []reconcile.Request {
+		return []reconcile.Request{{NamespacedName: types.NamespacedName{
+			Name:      Type,
+			Namespace: gw.Namespace,
+		}}}
+	}
+
+	gatewayPredicate := gatewayPredicate()
+
+	return extensionscontroller.NewWatchBuilder(func(ctrl controller.Controller) error {
+		return ctrl.Watch(source.Kind(mgr.GetCache(), &istionetworkingv1beta1.Gateway{},
+			handler.TypedEnqueueRequestsFromMapFunc(mapFunc),
+			gatewayPredicate,
+		))
+	})
+}
+
 func watchInfrastructure(mgr manager.Manager) extensionscontroller.WatchBuilder {
 	// Map Infrastructure changes to the Extension
 	mapFunc := func(_ context.Context, infrastructure *extensionsv1alpha1.Infrastructure) []reconcile.Request {
