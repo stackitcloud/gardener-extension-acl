@@ -66,6 +66,11 @@ func AddToManager(ctx context.Context, mgr manager.Manager) error {
 // AddToManagerWithOptions adds a controller with the given Options to the given manager.
 // The opts.Reconciler is being set with a newly instantiated actuator.
 func AddToManagerWithOptions(ctx context.Context, mgr manager.Manager, opts *AddOptions) error {
+	var watchBuilder extensionscontroller.WatchBuilder
+	if opts.ExtensionClass != extensionsv1alpha1.ExtensionClassGarden {
+		watchBuilder = watchInfrastructure(mgr)
+	}
+
 	return extension.Add(mgr, extension.AddArgs{
 		Actuator:          NewActuator(mgr, opts.ExtensionConfig),
 		ControllerOptions: opts.ControllerOptions,
@@ -75,7 +80,7 @@ func AddToManagerWithOptions(ctx context.Context, mgr manager.Manager, opts *Add
 		Predicates:        extension.DefaultPredicates(ctx, mgr, DefaultAddOptions.IgnoreOperationAnnotation),
 		Type:              Type,
 		ExtensionClasses:  []extensionsv1alpha1.ExtensionClass{opts.ExtensionClass},
-		WatchBuilder:      extensionscontroller.NewWatchBuilder(append(watchInfrastructure(mgr), watchGateways(mgr)...)...),
+		WatchBuilder:      watchBuilder,
 	})
 }
 

@@ -1,5 +1,9 @@
 {{- define "name" -}}
+{{- if eq (include "runtimeCluster" .) "true" -}}
+gardener-extension-acl-runtime
+{{- else -}}
 gardener-extension-acl
+{{- end -}}
 {{- end -}}
 
 {{- define "labels.app.key" -}}
@@ -23,3 +27,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
   {{- printf "%s:%s" .Values.image.repository .Values.image.tag }}
   {{- end }}
 {{- end }}
+
+{{- define "runtimeCluster" -}}
+{{- or (eq (toString .Values.gardener.runtimeCluster.enabled) "true") (eq (toString .Values.gardener.clusterTypes.gardenRuntimeCluster) "true") -}}
+{{- end -}}
