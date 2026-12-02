@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"slices"
 	"strings"
 	"time"
 
@@ -39,6 +40,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/serializer"
 	"k8s.io/client-go/rest"
@@ -533,12 +535,18 @@ func (a *actuator) findIngressGatewayGroups(ctx context.Context, namespace, seed
 		if len(deployments.Items) != 1 {
 			return nil, fmt.Errorf("could not resolve istio namespace for ingress selector %v: found %d deployments", sel, len(deployments.Items))
 		}
+		slices.Sort(hosts)
 		groups = append(groups, ingressGroup{
 			Namespace: deployments.Items[0].Namespace,
 			Labels:    sel,
 			Hosts:     hosts,
 		})
 	}
+	slices.SortFunc(groups, func(a, b ingressGroup) int {
+		ka := metav1.FormatLabelSelector(metav1.SetAsLabelSelector(labels.Set(a.Labels)))
+		kb := metav1.FormatLabelSelector(metav1.SetAsLabelSelector(labels.Set(b.Labels)))
+		return strings.Compare(ka, kb)
+	})
 	return groups, nil
 }
 

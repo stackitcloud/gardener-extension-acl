@@ -719,10 +719,11 @@ var _ = Describe("findIngressGatewayGroups", func() {
 		Expect(groups[0].Labels).To(Equal(sel))
 	})
 
-	It("returns two groups for two Gateways with different selectors", func() {
+	It("returns two groups for two Gateways with different selectors, ordered by selector key", func() {
 		istioNs2 := createNewIstioNamespace()
 		DeferCleanup(func() { deleteNamespace(istioNs2) })
-		sel2 := map[string]string{"app": "istio-ingressgateway", "istio": istioNs2}
+		// sel uses istioNs (lexically larger), sel2 uses "aaa" so sel2's key sorts first
+		sel2 := map[string]string{"app": "aaa-ingressgateway", "istio": "aaa"}
 		createNewIstioDeployment(istioNs, sel)
 		createNewIstioDeployment(istioNs2, sel2)
 		createNewGatewayWithHosts("obs1", shootNamespace, sel, []string{"host1.ingress.test"})
@@ -730,18 +731,19 @@ var _ = Describe("findIngressGatewayGroups", func() {
 		groups, err := a.findIngressGatewayGroups(ctx, shootNamespace, "ingress.test")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(groups).To(HaveLen(2))
-		namespaces := []string{groups[0].Namespace, groups[1].Namespace}
-		Expect(namespaces).To(ConsistOf(istioNs, istioNs2))
+		// sel2 key ("app=aaa-ingressgateway,istio=aaa") < sel key ("app=istio-ingressgateway,...")
+		Expect(groups[0].Labels).To(Equal(sel2))
+		Expect(groups[1].Labels).To(Equal(sel))
 	})
 
-	It("merges hosts from two Gateways with the same selector into one group", func() {
+	It("merges hosts from two Gateways with the same selector into one group, sorted", func() {
 		createNewIstioDeployment(istioNs, sel)
-		createNewGatewayWithHosts("obs1", shootNamespace, sel, []string{"host1.ingress.test"})
-		createNewGatewayWithHosts("obs2", shootNamespace, sel, []string{"host2.ingress.test"})
+		createNewGatewayWithHosts("obs1", shootNamespace, sel, []string{"host2.ingress.test"})
+		createNewGatewayWithHosts("obs2", shootNamespace, sel, []string{"host1.ingress.test"})
 		groups, err := a.findIngressGatewayGroups(ctx, shootNamespace, "ingress.test")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(groups).To(HaveLen(1))
-		Expect(groups[0].Hosts).To(ConsistOf("host1.ingress.test", "host2.ingress.test"))
+		Expect(groups[0].Hosts).To(Equal([]string{"host1.ingress.test", "host2.ingress.test"}))
 	})
 
 	It("includes only the first matching host per server entry", func() {
