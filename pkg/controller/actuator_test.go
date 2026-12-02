@@ -680,14 +680,14 @@ var _ = Describe("findIngressGatewayGroups", func() {
 	})
 
 	It("returns nil when seedIngressDomain is empty", func() {
-		groups, err := a.findIngressGatewayGroups(ctx, shootNamespace, "")
+		groups, err := a.findIngressGatewayGroups(ctx, logger, shootNamespace, "")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(groups).To(BeNil())
 	})
 
 	It("returns empty when no Gateways exist in the namespace", func() {
 		createNewIstioDeployment(istioNs, sel)
-		groups, err := a.findIngressGatewayGroups(ctx, shootNamespace, "ingress.test")
+		groups, err := a.findIngressGatewayGroups(ctx, logger, shootNamespace, "ingress.test")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(groups).To(BeEmpty())
 	})
@@ -695,7 +695,7 @@ var _ = Describe("findIngressGatewayGroups", func() {
 	It("returns empty when Gateway hosts don't match the seed ingress domain", func() {
 		createNewIstioDeployment(istioNs, sel)
 		createNewGatewayWithHosts("obs", shootNamespace, sel, []string{"host.other.domain"})
-		groups, err := a.findIngressGatewayGroups(ctx, shootNamespace, "ingress.test")
+		groups, err := a.findIngressGatewayGroups(ctx, logger, shootNamespace, "ingress.test")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(groups).To(BeEmpty())
 	})
@@ -703,7 +703,7 @@ var _ = Describe("findIngressGatewayGroups", func() {
 	It("skips a Gateway with an empty selector", func() {
 		createNewIstioDeployment(istioNs, sel)
 		createNewGatewayWithHosts("obs", shootNamespace, map[string]string{}, []string{"host.ingress.test"})
-		groups, err := a.findIngressGatewayGroups(ctx, shootNamespace, "ingress.test")
+		groups, err := a.findIngressGatewayGroups(ctx, logger, shootNamespace, "ingress.test")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(groups).To(BeEmpty())
 	})
@@ -711,7 +711,7 @@ var _ = Describe("findIngressGatewayGroups", func() {
 	It("returns one group with correct namespace and host for a single matching Gateway", func() {
 		createNewIstioDeployment(istioNs, sel)
 		createNewGatewayWithHosts("obs", shootNamespace, sel, []string{"host.ingress.test"})
-		groups, err := a.findIngressGatewayGroups(ctx, shootNamespace, "ingress.test")
+		groups, err := a.findIngressGatewayGroups(ctx, logger, shootNamespace, "ingress.test")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(groups).To(HaveLen(1))
 		Expect(groups[0].Namespace).To(Equal(istioNs))
@@ -728,7 +728,7 @@ var _ = Describe("findIngressGatewayGroups", func() {
 		createNewIstioDeployment(istioNs2, sel2)
 		createNewGatewayWithHosts("obs1", shootNamespace, sel, []string{"host1.ingress.test"})
 		createNewGatewayWithHosts("obs2", shootNamespace, sel2, []string{"host2.ingress.test"})
-		groups, err := a.findIngressGatewayGroups(ctx, shootNamespace, "ingress.test")
+		groups, err := a.findIngressGatewayGroups(ctx, logger, shootNamespace, "ingress.test")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(groups).To(HaveLen(2))
 		// sel2 key ("app=aaa-ingressgateway,istio=aaa") < sel key ("app=istio-ingressgateway,...")
@@ -740,7 +740,7 @@ var _ = Describe("findIngressGatewayGroups", func() {
 		createNewIstioDeployment(istioNs, sel)
 		createNewGatewayWithHosts("obs1", shootNamespace, sel, []string{"host2.ingress.test"})
 		createNewGatewayWithHosts("obs2", shootNamespace, sel, []string{"host1.ingress.test"})
-		groups, err := a.findIngressGatewayGroups(ctx, shootNamespace, "ingress.test")
+		groups, err := a.findIngressGatewayGroups(ctx, logger, shootNamespace, "ingress.test")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(groups).To(HaveLen(1))
 		Expect(groups[0].Hosts).To(Equal([]string{"host1.ingress.test", "host2.ingress.test"}))
@@ -751,7 +751,7 @@ var _ = Describe("findIngressGatewayGroups", func() {
 		// two hosts in one server entry — break after first match, so only first is included
 		gw := createNewGatewayWithHosts("obs", shootNamespace, sel, []string{"first.ingress.test", "second.ingress.test"})
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, gw)).To(Or(Succeed(), BeNotFoundError())) })
-		groups, err := a.findIngressGatewayGroups(ctx, shootNamespace, "ingress.test")
+		groups, err := a.findIngressGatewayGroups(ctx, logger, shootNamespace, "ingress.test")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(groups).To(HaveLen(1))
 		Expect(groups[0].Hosts).To(ConsistOf("first.ingress.test"))
@@ -760,7 +760,7 @@ var _ = Describe("findIngressGatewayGroups", func() {
 	It("returns error when selector matches zero Deployments", func() {
 		createNewGatewayWithHosts("obs", shootNamespace, sel, []string{"host.ingress.test"})
 		// no deployment created
-		_, err := a.findIngressGatewayGroups(ctx, shootNamespace, "ingress.test")
+		_, err := a.findIngressGatewayGroups(ctx, logger, shootNamespace, "ingress.test")
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("could not resolve istio namespace"))
 	})
@@ -769,7 +769,7 @@ var _ = Describe("findIngressGatewayGroups", func() {
 		createNewIstioDeployment(istioNs, sel)
 		createNewIstioDeployment(istioNs, sel) // second deployment with same labels
 		createNewGatewayWithHosts("obs", shootNamespace, sel, []string{"host.ingress.test"})
-		_, err := a.findIngressGatewayGroups(ctx, shootNamespace, "ingress.test")
+		_, err := a.findIngressGatewayGroups(ctx, logger, shootNamespace, "ingress.test")
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("could not resolve istio namespace"))
 	})
