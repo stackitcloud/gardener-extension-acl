@@ -41,6 +41,11 @@ var (
 // RegisterHealthChecks registers health checks for each extension resource
 // HealthChecks are grouped by extension (e.g worker), extension.type (e.g aws) and  Health Check Type (e.g SystemComponentsHealthy)
 func RegisterHealthChecks(mgr manager.Manager, opts *healthcheck.DefaultAddArgs) error {
+	resourceName := controller.ResourceNameSeed
+	if len(opts.ExtensionClasses) == 1 && opts.ExtensionClasses[0] == extensionsv1alpha1.ExtensionClassGarden {
+		resourceName = controller.ResourceNameGarden
+	}
+
 	return healthcheck.DefaultRegistration(
 		controller.Type,
 		extensionsv1alpha1.SchemeGroupVersion.WithKind(extensionsv1alpha1.ExtensionResource),
@@ -52,7 +57,7 @@ func RegisterHealthChecks(mgr manager.Manager, opts *healthcheck.DefaultAddArgs)
 		[]healthcheck.ConditionTypeToHealthCheck{
 			{
 				ConditionType: string(gardencorev1beta1.SeedExtensionsReady),
-				HealthCheck:   general.CheckManagedResource(controller.ResourceNameSeed),
+				HealthCheck:   general.CheckManagedResource(resourceName),
 			},
 		},
 		sets.New[gardencorev1beta1.ConditionType](),

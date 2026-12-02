@@ -6,10 +6,14 @@ import (
 
 	gardencorev1beta1 "github.com/gardener/gardener/pkg/apis/core/v1beta1"
 	extensionsv1alpha1 "github.com/gardener/gardener/pkg/apis/extensions/v1alpha1"
+	operatorv1alpha1 "github.com/gardener/gardener/pkg/apis/operator/v1alpha1"
 	"github.com/gardener/gardener/pkg/apis/resources/v1alpha1"
+	"github.com/gardener/gardener/pkg/utils/managedresources"
 	. "github.com/gardener/gardener/pkg/utils/test/matchers"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	istio_networkingv1beta1 "istio.io/api/networking/v1beta1"
+	istionetworkingv1alpha3 "istio.io/client-go/pkg/apis/networking/v1alpha3"
 	istionetworkingv1beta1 "istio.io/client-go/pkg/apis/networking/v1beta1"
 	autoscalingv1 "k8s.io/api/autoscaling/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -22,6 +26,123 @@ import (
 	"github.com/stackitcloud/gardener-extension-acl/pkg/envoyfilters"
 	"github.com/stackitcloud/gardener-extension-acl/pkg/extensionspec"
 )
+
+var _ = Describe("Garden ACL reconciliation", func() {
+	var (
+		a              *actuator
+		namespace      string
+		istioNamespace string
+		ext            *extensionsv1alpha1.Extension
+		gateway        *istionetworkingv1beta1.Gateway
+	)
+
+	BeforeEach(func() {
+		gardenNamespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "garden-runtime-"}}
+		Expect(k8sClient.Create(ctx, gardenNamespace)).To(Succeed())
+		namespace = gardenNamespace.Name
+		istioNamespace = createNewIstioNamespace()
+		selector := map[string]string{"app": "istio-ingressgateway", "istio": istioNamespace}
+		createNewIstioDeployment(istioNamespace, selector)
+		gateway = createNewGateway(operatorv1alpha1.DeploymentNameVirtualGardenKubeAPIServer, namespace, selector)
+		gateway.Spec.Servers = []*istio_networkingv1beta1.Server{{
+			Hosts: []string{"api.garden.example.com", "api.garden-alias.example.com"},
+		}}
+		Expect(k8sClient.Update(ctx, gateway)).To(Succeed())
+
+		ext = createNewExtension(namespace, []byte(`{"rule":{"action":"ALLOW","type":"remote_ip","cidrs":["192.0.2.0/24"]}}`))
+		ext.Spec.Class = ptr.To(extensionsv1alpha1.ExtensionClassGarden)
+		Expect(k8sClient.Update(ctx, ext)).To(Succeed())
+		a = getNewActuator()
+		a.extensionConfig.AdditionalAllowedCIDRs = []string{"198.51.100.0/24"}
+	})
+
+	AfterEach(func() {
+		deleteNamespace(namespace)
+		deleteNamespace(istioNamespace)
+	})
+
+	readResources := func() map[string][]byte {
+		GinkgoHelper()
+		mr := &v1alpha1.ManagedResource{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: ResourceNameGarden, Namespace: namespace}, mr)).To(Succeed())
+		Expect(mr.Spec.Class).To(Equal(ptr.To("seed")))
+		secret := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: mr.Spec.SecretRefs[0].Name, Namespace: namespace}, secret)).To(Succeed())
+		return secret.Data
+	}
+
+	It("protects the API and wildcard SNI chains without Shoot or Seed objects", func() {
+		gateway.Spec.Servers = append(gateway.Spec.Servers, &istio_networkingv1beta1.Server{
+			Hosts: []string{"api.other.example.com"},
+		})
+		Expect(k8sClient.Update(ctx, gateway)).To(Succeed())
+		wildcard := createNewGateway(gateway.Name+"-wildcard", namespace, gateway.Spec.Selector)
+		wildcard.Spec.Servers = []*istio_networkingv1beta1.Server{{Hosts: []string{"api.wildcard.example.com"}}}
+		Expect(k8sClient.Update(ctx, wildcard)).To(Succeed())
+
+		Expect(a.Reconcile(ctx, logger, ext)).To(Succeed())
+
+		data := readResources()
+		Expect(data).To(HaveLen(3))
+		var hosts []string
+		for _, raw := range data {
+			filter := &istionetworkingv1alpha3.EnvoyFilter{}
+			Expect(json.Unmarshal(raw, filter)).To(Succeed())
+			Expect(filter.Kind).To(Equal("EnvoyFilter"))
+			Expect(filter.Namespace).To(Equal(istioNamespace))
+			Expect(filter.Spec.WorkloadSelector.Labels).To(Equal(gateway.Spec.Selector))
+			Expect(filter.Spec.ConfigPatches).To(HaveLen(1))
+			hosts = append(hosts, filter.Spec.ConfigPatches[0].Match.GetListener().FilterChain.Sni)
+			Expect(raw).To(ContainSubstring("192.0.2.0"))
+			Expect(raw).To(ContainSubstring("198.51.100.0"))
+			Expect(raw).NotTo(ContainSubstring("acl-vpn"))
+			Expect(raw).NotTo(ContainSubstring("acl-ingress"))
+			Expect(k8sClient.Create(ctx, filter)).To(Succeed())
+		}
+		Expect(hosts).To(ConsistOf("api.garden.example.com", "api.other.example.com", "api.wildcard.example.com"))
+	})
+
+	It("uses the runtime default rule only when no rule is provided", func() {
+		a.extensionConfig.DefaultRule = &envoyfilters.ACLRule{
+			Action: "ALLOW", Type: "remote_ip", Cidrs: []string{"203.0.113.0/24"},
+		}
+		Expect(a.Reconcile(ctx, logger, ext)).To(Succeed())
+		for _, raw := range readResources() {
+			Expect(raw).To(ContainSubstring("192.0.2.0"))
+			Expect(raw).NotTo(ContainSubstring("203.0.113.0"))
+		}
+
+		ext.Spec.ProviderConfig = nil
+		Expect(a.Reconcile(ctx, logger, ext)).To(Succeed())
+		for _, raw := range readResources() {
+			Expect(raw).To(ContainSubstring("203.0.113.0"))
+			Expect(raw).NotTo(ContainSubstring("192.0.2.0"))
+		}
+	})
+
+	It("rejects a missing rule without creating resources", func() {
+		ext.Spec.ProviderConfig = nil
+		Expect(a.Reconcile(ctx, logger, ext)).To(MatchError(ErrSpecRule))
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: ResourceNameGarden, Namespace: namespace}, &v1alpha1.ManagedResource{})).To(BeNotFoundError())
+	})
+
+	It("reports missing or unusable API gateways rather than applying an ineffective ACL", func() {
+		gateway.Spec.Servers = nil
+		Expect(k8sClient.Update(ctx, gateway)).To(Succeed())
+		Expect(a.Reconcile(ctx, logger, ext)).To(MatchError(ContainSubstring("no servers")))
+		Expect(k8sClient.Delete(ctx, gateway)).To(Succeed())
+		Expect(a.Reconcile(ctx, logger, ext)).To(MatchError(ContainSubstring("failed to get virtual Garden API gateway")))
+	})
+
+	It("restores and deletes Garden resources without deleting Shoot resources", func() {
+		Expect(managedresources.CreateForSeed(ctx, k8sClient, namespace, ResourceNameSeed, false, map[string][]byte{})).To(Succeed())
+		Expect(a.Restore(ctx, logger, ext)).To(Succeed())
+		Expect(readResources()).To(HaveLen(1))
+		Expect(a.Delete(ctx, logger, ext)).To(Succeed())
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: ResourceNameGarden, Namespace: namespace}, &v1alpha1.ManagedResource{})).To(BeNotFoundError())
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: ResourceNameSeed, Namespace: namespace}, &v1alpha1.ManagedResource{})).To(Succeed())
+	})
+})
 
 var _ = Describe("actuator test", func() {
 	var (

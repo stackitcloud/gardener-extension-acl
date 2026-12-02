@@ -78,14 +78,15 @@ const (
 
 // Error variables for controller pkg
 var (
-	ErrSpecAction            = errors.New("action must either be 'ALLOW' or 'DENY'")
-	ErrSpecRule              = errors.New("rule must be present")
-	ErrSpecType              = errors.New("type must either be 'direct_remote_ip', 'remote_ip' or 'source_ip'")
-	ErrSpecCIDR              = errors.New("CIDRs must not be empty")
-	ErrSpecCIDROrRef         = errors.New("at least one CIDR or one cidrRef must be provided")
-	ErrSpecTooManyCIDRs      = errors.New("number of CIDRs exceeds the maximum allowed")
-	ErrSpecCIDRRefNotInShoot = errors.New("cidrRef name not found in shoot spec.resources")
-	ErrNoAdvertisedAddresses = errors.New("advertised addresses are not available, likely because cluster creation has not yet completed")
+	ErrSpecAction              = errors.New("action must either be 'ALLOW' or 'DENY'")
+	ErrSpecRule                = errors.New("rule must be present")
+	ErrSpecType                = errors.New("type must either be 'direct_remote_ip', 'remote_ip' or 'source_ip'")
+	ErrSpecCIDR                = errors.New("CIDRs must not be empty")
+	ErrSpecCIDROrRef           = errors.New("at least one CIDR or one cidrRef must be provided")
+	ErrSpecTooManyCIDRs        = errors.New("number of CIDRs exceeds the maximum allowed")
+	ErrSpecCIDRRefNotInShoot   = errors.New("cidrRef name not found in shoot spec.resources")
+	ErrSpecCIDRRefsUnsupported = errors.New("cidrRefs are not supported for the Garden")
+	ErrNoAdvertisedAddresses   = errors.New("advertised addresses are not available, likely because cluster creation has not yet completed")
 )
 
 // ExtensionState contains the State of the Extension
@@ -114,6 +115,10 @@ type actuator struct {
 //
 //nolint:gocyclo // this is the main reconcile loop
 func (a *actuator) Reconcile(ctx context.Context, log logr.Logger, ex *extensionsv1alpha1.Extension) error {
+	if ex.Spec.Class != nil && *ex.Spec.Class == extensionsv1alpha1.ExtensionClassGarden {
+		return a.reconcileGarden(ctx, ex)
+	}
+
 	cluster, err := helper.GetClusterForExtension(ctx, a.client, ex)
 	if err != nil {
 		return err
@@ -225,6 +230,24 @@ func (a *actuator) Reconcile(ctx context.Context, log logr.Logger, ex *extension
 	return a.updateStatus(ctx, ex, extState)
 }
 
+func (a *actuator) extensionSpec(ex *extensionsv1alpha1.Extension) (*extensionspec.ExtensionSpec, error) {
+	spec := &extensionspec.ExtensionSpec{}
+	if ex.Spec.ProviderConfig != nil && ex.Spec.ProviderConfig.Raw != nil {
+		if err := json.Unmarshal(ex.Spec.ProviderConfig.Raw, spec); err != nil {
+			return nil, err
+		}
+	}
+	applyDefaultRule(spec, a.extensionConfig.DefaultRule)
+	// cidrRefs reference the resources of a Shoot, which a Garden does not have.
+	if spec.Rule != nil && len(spec.Rule.CIDRRefs) > 0 {
+		return nil, ErrSpecCIDRRefsUnsupported
+	}
+	if err := ValidateExtensionSpec(spec, a.extensionConfig.MaxAllowedCIDRs, nil); err != nil {
+		return nil, err
+	}
+	return spec, nil
+}
+
 // applyDefaultRule sets the given default rule on the ExtensionSpec if the spec
 // does not define a rule of its own. A rule from the spec (i.e. from the Shoot's
 // providerConfig) always takes precedence; the default is only used as a
@@ -332,7 +355,11 @@ func (a *actuator) Delete(ctx context.Context, log logr.Logger, ex *extensionsv1
 	namespace := ex.GetNamespace()
 	log.Info("Component is being deleted", "component", "", "namespace", namespace)
 
-	return a.deleteSeedResources(ctx, log, namespace)
+	resourceName := ResourceNameSeed
+	if ex.Spec.Class != nil && *ex.Spec.Class == extensionsv1alpha1.ExtensionClassGarden {
+		resourceName = ResourceNameGarden
+	}
+	return a.deleteResources(ctx, log, namespace, resourceName)
 }
 
 // ForceDelete implements Network.Actuator.
@@ -445,16 +472,16 @@ func (a *actuator) createSeedResources(
 	return a.createManagedResource(ctx, namespace, ResourceNameSeed, "seed", renderer, ChartNameSeed, namespace, cfg, nil, charts.Seed)
 }
 
-func (a *actuator) deleteSeedResources(ctx context.Context, log logr.Logger, namespace string) error {
-	log.Info("Deleting managed resource for seed", "namespace", namespace)
+func (a *actuator) deleteResources(ctx context.Context, log logr.Logger, namespace, name string) error {
+	log.Info("Deleting managed resource", "namespace", namespace, "name", name)
 
-	if err := managedresources.Delete(ctx, a.client, namespace, ResourceNameSeed, false); err != nil {
+	if err := managedresources.Delete(ctx, a.client, namespace, name, false); err != nil {
 		return err
 	}
 
 	timeoutCtx, cancel := context.WithTimeout(ctx, deletionTimeout)
 	defer cancel()
-	return managedresources.WaitUntilDeleted(timeoutCtx, a.client, namespace, ResourceNameSeed)
+	return managedresources.WaitUntilDeleted(timeoutCtx, a.client, namespace, name)
 }
 
 func (a *actuator) createManagedResource(
@@ -541,18 +568,23 @@ func (a *actuator) findIstioNamespaceForExtension(
 		return "", nil, err
 	}
 
-	labelsSelector := client.MatchingLabels(gw.Spec.Selector)
+	istioNamespace, err = a.findIstioNamespace(ctx, gw.Spec.Selector)
+	return istioNamespace, gw.Spec.Selector, err
+}
 
+func (a *actuator) findIstioNamespace(ctx context.Context, selector map[string]string) (string, error) {
+	if len(selector) == 0 {
+		return "", errors.New("Istio gateway has no workload selector")
+	}
 	deployments := appsv1.DeploymentList{}
-	err = a.client.List(ctx, &deployments, labelsSelector)
-	if err != nil {
-		return "", nil, err
+	if err := a.client.List(ctx, &deployments, client.MatchingLabels(selector)); err != nil {
+		return "", err
 	}
 	if len(deployments.Items) != 1 {
-		return "", nil, fmt.Errorf("no istio namespace could be selected, because the number of deployments found is %d", len(deployments.Items))
+		return "", fmt.Errorf("no istio namespace could be selected, because the number of deployments found is %d", len(deployments.Items))
 	}
 
-	return deployments.Items[0].Namespace, gw.Spec.Selector, nil
+	return deployments.Items[0].Namespace, nil
 }
 
 // ingressGroup holds the hosts and the istio workload selector+namespace for

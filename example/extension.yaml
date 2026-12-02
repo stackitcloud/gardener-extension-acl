@@ -1,18 +1,11 @@
 apiVersion: operator.gardener.cloud/v1alpha1
 kind: Extension
 metadata:
+  annotations:
+    security.gardener.cloud/pod-security-enforce: baseline
   name: acl
 spec:
-  resources:
-  - kind: Extension
-    primary: true
-    reconcileTimeout: 3m0s
-    type: acl
   deployment:
-    extension:
-      helm:
-        ociRepository:
-          ref: charts/acl
     admission:
       runtimeCluster:
         helm:
@@ -22,3 +15,16 @@ spec:
         helm:
           ociRepository:
             ref: charts/acl-admission-application
+    extension:
+      helm:
+        ociRepository:
+          ref: charts/acl
+  resources:
+    - autoEnable:
+        - shoot
+      clusterCompatibility:
+        - shoot
+        - garden
+      kind: Extension
+      primary: true
+      type: acl

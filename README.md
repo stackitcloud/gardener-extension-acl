@@ -94,6 +94,73 @@ Set your `KUBECONFIG` variable to the Garden cluster.
 kubectl apply -f deploy/extension/base/controller-registration.yaml
 ```
 
+### Gardener operator and runtime clusters
+
+Alternatively, apply the operator [Extension resource](./example/extension.yaml)
+to the **runtime cluster**. Set its chart and image references to a published
+version containing runtime-cluster support.
+
+The resource advertises compatibility with both `shoot` and `garden`.
+The operator deploys the controller into the runtime cluster when the extension
+is enabled for the Garden. It automatically injects the Helm values selecting
+Garden-class reconciliation and the runtime priority class. Seed deployments
+continue to reconcile Shoot-class extensions.
+Runtime controller resources use the name `gardener-extension-acl-runtime` to
+avoid cluster-scoped RBAC collisions when the runtime cluster is also a Seed.
+
+Configure the ACL in the operator `Garden` resource:
+
+```yaml
+spec:
+  extensions:
+    - type: acl
+      providerConfig:
+        rule:
+          action: ALLOW
+          type: remote_ip
+          cidrs:
+            - "203.0.113.0/24" # Replace with your trusted client networks.
+```
+
+The runtime controller protects the **virtual Garden Kubernetes API server** by
+applying ACLs to its Istio SNI filter chains, including API aliases using a
+wildcard certificate. It does not configure Shoot VPN, HTTP proxy or ingress
+filters in the runtime cluster, nor protect the runtime cluster's own API or
+other Garden ingress endpoints.
+
+Runtime deployment values are configured separately from seed values:
+
+```yaml
+# In the operator Extension resource:
+spec:
+  deployment:
+    extension:
+      runtimeClusterValues:
+        additionalAllowedCidrs:
+          - "198.51.100.0/24" # Replace with required infrastructure/client egress networks.
+        # Optional fallback for Gardens without a providerConfig rule:
+        defaultRule:
+          action: ALLOW
+          type: remote_ip
+          cidrs:
+            - "203.0.113.0/24"
+```
+
+`spec.deployment.extension.values` still configures the controllers on seeds.
+It is **not** inherited by `runtimeClusterValues`; configure runtime image
+overrides and defaults there explicitly. A rule in the `Garden` resource takes
+precedence over `defaultRule`. Without either rule, reconciliation fails.
+
+To enable the extension using only the operator `Extension` resource, also add
+`garden` to the ACL resource entry's `autoEnable` list and configure
+`runtimeClusterValues.defaultRule` instead of adding a rule to the `Garden`.
+
+Before enabling an ACL, allow the egress networks of all required Garden API
+clients, including gardenlets and external monitoring, to avoid locking them
+out. Unlike Shoot reconciliation, Garden reconciliation does not automatically
+add Seed or Shoot network CIDRs. Use `additionalAllowedCidrs` for networks that
+must always remain allowed.
+
 ## Background, Functionality & Limitations
 
 Gardener introduced *Shoot API Server SNI* with [GEP08](https://github.com/gardener/gardener/blob/master/docs/proposals/08-shoot-apiserver-via-sni.md).

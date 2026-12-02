@@ -22,6 +22,7 @@ import (
 	extensionscontroller "github.com/gardener/gardener/extensions/pkg/controller"
 	"github.com/gardener/gardener/extensions/pkg/util"
 	v1beta1constants "github.com/gardener/gardener/pkg/apis/core/v1beta1/constants"
+	extensionsv1alpha1 "github.com/gardener/gardener/pkg/apis/extensions/v1alpha1"
 	"github.com/spf13/cobra"
 	istionetworkv1alpha3 "istio.io/client-go/pkg/apis/networking/v1alpha3"
 	istionetworkv1beta1 "istio.io/client-go/pkg/apis/networking/v1beta1"
@@ -62,6 +63,20 @@ func NewControllerManagerCommand(ctx context.Context) *cobra.Command {
 }
 
 func (o *Options) run(ctx context.Context) error {
+	classes := o.generalOptions.Completed().ExtensionClasses
+	class := extensionsv1alpha1.ExtensionClassShoot
+	if len(classes) > 1 {
+		return fmt.Errorf("exactly one extension class (shoot or garden) is supported")
+	}
+	if len(classes) == 1 {
+		class = classes[0]
+	}
+	if class != extensionsv1alpha1.ExtensionClassShoot && class != extensionsv1alpha1.ExtensionClassGarden {
+		return fmt.Errorf("unsupported extension class %q: expected shoot or garden", class)
+	}
+	controller.DefaultAddOptions.ExtensionClass = class
+	healthcheck.DefaultAddOptions.ExtensionClasses = []extensionsv1alpha1.ExtensionClass{class}
+
 	// TODO: Make these flags configurable via command line parameters or component config file.
 	util.ApplyClientConnectionConfigurationToRESTConfig(&componentbaseconfigv1alpha1.ClientConnectionConfiguration{
 		QPS:   100.0,
@@ -119,13 +134,15 @@ func (o *Options) run(ctx context.Context) error {
 
 	// TODO(Wieneo): Remove this once a couple extension versions included the migration code
 	// migration code: remove mutating webhook from cluster as it is not served by this controller anymore
-	if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
-		if err := client.IgnoreNotFound(mgr.GetClient().Delete(ctx, &admissionregistrationv1.MutatingWebhookConfiguration{ObjectMeta: metav1.ObjectMeta{Name: ExtensionName}})); err != nil {
-			return fmt.Errorf("could not delete mutatingwebhook %s: %w", ExtensionName, err)
+	if class != extensionsv1alpha1.ExtensionClassGarden {
+		if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
+			if err := client.IgnoreNotFound(mgr.GetClient().Delete(ctx, &admissionregistrationv1.MutatingWebhookConfiguration{ObjectMeta: metav1.ObjectMeta{Name: ExtensionName}})); err != nil {
+				return fmt.Errorf("could not delete mutatingwebhook %s: %w", ExtensionName, err)
+			}
+			return nil
+		})); err != nil {
+			return fmt.Errorf("could not add runnable to manager: %w", err)
 		}
-		return nil
-	})); err != nil {
-		return fmt.Errorf("could not add runnable to manager: %w", err)
 	}
 
 	if err := mgr.Start(ctx); err != nil {
