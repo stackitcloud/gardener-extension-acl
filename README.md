@@ -16,6 +16,26 @@ spec:
           - "1.2.3.4/24"
           - "10.250.0.0/16"
           - ...
+        # optional: pull additional CIDRs from ConfigMaps
+        cidr_refs:
+          - namespace: "my-namespace"
+            name: "shared-cidrs"
+```
+
+CIDRs can also be sourced from ConfigMaps via `cidr_refs`. Each referenced ConfigMap must have a `data.cidrs` key containing a YAML list of CIDR blocks. CIDRs from all referenced ConfigMaps are merged with the inline `cidrs` list and normalized (duplicates removed, subnets of broader CIDRs collapsed). At least one inline CIDR or one `cidr_ref` must be provided. The controller automatically re-reconciles the extension whenever a referenced ConfigMap changes.
+
+Example ConfigMap:
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: shared-cidrs
+  namespace: my-namespace
+data:
+  cidrs: |
+    - "10.0.0.0/8"
+    - "192.168.0.0/16"
 ```
 
 The extension also supports multiple ingress namespaces, e.g. when using

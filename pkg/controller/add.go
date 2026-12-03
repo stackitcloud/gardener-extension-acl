@@ -17,12 +17,14 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 
 	extensionscontroller "github.com/gardener/gardener/extensions/pkg/controller"
 	"github.com/gardener/gardener/extensions/pkg/controller/extension"
 	extensionsv1alpha1 "github.com/gardener/gardener/pkg/apis/extensions/v1alpha1"
 	istionetworkingv1beta1 "istio.io/client-go/pkg/apis/networking/v1beta1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/event"
@@ -33,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	controllerconfig "github.com/stackitcloud/gardener-extension-acl/pkg/controller/config"
+	"github.com/stackitcloud/gardener-extension-acl/pkg/extensionspec"
 )
 
 const (
@@ -75,7 +78,7 @@ func AddToManagerWithOptions(ctx context.Context, mgr manager.Manager, opts *Add
 		Predicates:        extension.DefaultPredicates(ctx, mgr, DefaultAddOptions.IgnoreOperationAnnotation),
 		Type:              Type,
 		ExtensionClasses:  []extensionsv1alpha1.ExtensionClass{opts.ExtensionClass},
-		WatchBuilder:      extensionscontroller.NewWatchBuilder(append(watchInfrastructure(mgr), watchGateways(mgr)...)...),
+		WatchBuilder:      extensionscontroller.NewWatchBuilder(append(append(watchInfrastructure(mgr), watchGateways(mgr)...), watchCIDRConfigMaps(mgr)...)...),
 	})
 }
 
@@ -129,12 +132,10 @@ func watchGateways(mgr manager.Manager) extensionscontroller.WatchBuilder {
 		}}}
 	}
 
-	gatewayPredicate := gatewayPredicate()
-
 	return extensionscontroller.NewWatchBuilder(func(ctrl controller.Controller) error {
 		return ctrl.Watch(source.Kind(mgr.GetCache(), &istionetworkingv1beta1.Gateway{},
 			handler.TypedEnqueueRequestsFromMapFunc(mapFunc),
-			gatewayPredicate,
+			gatewayPredicate(),
 		))
 	})
 }
@@ -153,6 +154,63 @@ func watchInfrastructure(mgr manager.Manager) extensionscontroller.WatchBuilder 
 		return ctrl.Watch(source.Kind(mgr.GetCache(), &extensionsv1alpha1.Infrastructure{},
 			handler.TypedEnqueueRequestsFromMapFunc(mapFunc),
 			infrastructurePredicate(),
+		))
+	})
+}
+
+func cidrConfigMapPredicate() predicate.TypedFuncs[*corev1.ConfigMap] {
+	return predicate.TypedFuncs[*corev1.ConfigMap]{
+		CreateFunc: func(_ event.TypedCreateEvent[*corev1.ConfigMap]) bool {
+			return true
+		},
+		UpdateFunc: func(e event.TypedUpdateEvent[*corev1.ConfigMap]) bool {
+			return e.ObjectOld.Data["cidrs"] != e.ObjectNew.Data["cidrs"]
+		},
+		DeleteFunc: func(_ event.TypedDeleteEvent[*corev1.ConfigMap]) bool {
+			return false
+		},
+		GenericFunc: func(_ event.TypedGenericEvent[*corev1.ConfigMap]) bool {
+			return false
+		},
+	}
+}
+
+// watchCIDRConfigMaps watches for ConfigMap creates and data changes, and
+// re-queues any Extension whose cidr_refs reference the changed ConfigMap.
+func watchCIDRConfigMaps(mgr manager.Manager) extensionscontroller.WatchBuilder {
+	mapFunc := func(ctx context.Context, cm *corev1.ConfigMap) []reconcile.Request {
+		extList := &extensionsv1alpha1.ExtensionList{}
+		if err := mgr.GetClient().List(ctx, extList); err != nil {
+			return nil
+		}
+		var requests []reconcile.Request
+		for _, ext := range extList.Items {
+			if ext.Spec.ProviderConfig == nil || ext.Spec.ProviderConfig.Raw == nil {
+				continue
+			}
+			spec := &extensionspec.ExtensionSpec{}
+			if err := json.Unmarshal(ext.Spec.ProviderConfig.Raw, spec); err != nil {
+				continue
+			}
+			if spec.Rule == nil {
+				continue
+			}
+			for _, ref := range spec.Rule.CIDRRefs {
+				if ref.Namespace == cm.Namespace && ref.Name == cm.Name {
+					requests = append(requests, reconcile.Request{
+						NamespacedName: types.NamespacedName{Name: Type, Namespace: ext.Namespace},
+					})
+					break
+				}
+			}
+		}
+		return requests
+	}
+
+	return extensionscontroller.NewWatchBuilder(func(ctrl controller.Controller) error {
+		return ctrl.Watch(source.Kind(mgr.GetCache(), &corev1.ConfigMap{},
+			handler.TypedEnqueueRequestsFromMapFunc(mapFunc),
+			cidrConfigMapPredicate(),
 		))
 	})
 }

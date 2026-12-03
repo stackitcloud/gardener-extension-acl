@@ -519,7 +519,7 @@ var _ = Describe("actuator unit test", func() {
 
 				// we're not testing for a specific error, as they come from the
 				// net package here - no need for us to test these
-				Expect(ValidateExtensionSpec(extSpec, maxallowedCIDRs)).To(Equal(ErrSpecCIDR))
+				Expect(ValidateExtensionSpec(extSpec, maxallowedCIDRs)).To(Equal(ErrSpecCIDROrRef))
 			})
 		})
 

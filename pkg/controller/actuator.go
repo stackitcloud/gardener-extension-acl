@@ -48,6 +48,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
+	k8syaml "sigs.k8s.io/yaml"
 
 	"github.com/stackitcloud/gardener-extension-acl/charts"
 	"github.com/stackitcloud/gardener-extension-acl/pkg/controller/config"
@@ -79,6 +80,7 @@ var (
 	ErrSpecRule              = errors.New("rule must be present")
 	ErrSpecType              = errors.New("type must either be 'direct_remote_ip', 'remote_ip' or 'source_ip'")
 	ErrSpecCIDR              = errors.New("CIDRs must not be empty")
+	ErrSpecCIDROrRef         = errors.New("at least one CIDR or one cidr_ref must be provided")
 	ErrSpecTooManyCIDRs      = errors.New("number of CIDRs exceeds the maximum allowed")
 	ErrNoAdvertisedAddresses = errors.New("advertised addresses are not available, likely because cluster creation has not yet completed")
 )
@@ -127,6 +129,12 @@ func (a *actuator) Reconcile(ctx context.Context, log logr.Logger, ex *extension
 	// specify a providerConfig. A rule provided by the shoot always takes
 	// precedence over the default rule.
 	applyDefaultRule(extSpec, a.extensionConfig.DefaultRule)
+
+	if extSpec.Rule != nil {
+		if err := a.resolveCIDRRefs(ctx, extSpec.Rule); err != nil {
+			return err
+		}
+	}
 
 	// validate the ExtensionSpec
 	if err := ValidateExtensionSpec(extSpec, a.extensionConfig.MaxAllowedCIDRs); err != nil {
@@ -224,6 +232,32 @@ func applyDefaultRule(spec *extensionspec.ExtensionSpec, defaultRule *envoyfilte
 	}
 }
 
+// resolveCIDRRefs fetches each ConfigMap referenced by rule.CIDRRefs, parses
+// the YAML list stored in data["cidrs"], appends the results to rule.Cidrs, and
+// then normalizes the merged list (removes invalids, deduplicates, collapses
+// subnets).
+func (a *actuator) resolveCIDRRefs(ctx context.Context, rule *envoyfilters.ACLRule) error {
+	for _, ref := range rule.CIDRRefs {
+		cm := &corev1.ConfigMap{}
+		if err := a.client.Get(ctx, client.ObjectKey{Namespace: ref.Namespace, Name: ref.Name}, cm); err != nil {
+			return fmt.Errorf("failed to get cidr_ref ConfigMap %s/%s: %w", ref.Namespace, ref.Name, err)
+		}
+		raw, ok := cm.Data["cidrs"]
+		if !ok {
+			continue
+		}
+		var cidrs []string
+		if err := k8syaml.Unmarshal([]byte(raw), &cidrs); err != nil {
+			return fmt.Errorf("failed to parse cidrs from ConfigMap %s/%s: %w", ref.Namespace, ref.Name, err)
+		}
+		rule.Cidrs = append(rule.Cidrs, cidrs...)
+	}
+	if len(rule.CIDRRefs) > 0 {
+		rule.Cidrs = helper.NormalizeCIDRs(rule.Cidrs)
+	}
+	return nil
+}
+
 // ValidateExtensionSpec checks if the ExtensionSpec exists, and if its action,
 // type and CIDRs are valid. It also checks if the number of CIDRs does not exceed maxAllowedCIDRs.
 func ValidateExtensionSpec(spec *extensionspec.ExtensionSpec, maxAllowedCIDRs int) error {
@@ -247,9 +281,9 @@ func ValidateExtensionSpec(spec *extensionspec.ExtensionSpec, maxAllowedCIDRs in
 		return ErrSpecType
 	}
 
-	// cidrs
-	if len(rule.Cidrs) < 1 {
-		return ErrSpecCIDR
+	// cidrs — at admission time cidr_refs can substitute for inline cidrs
+	if len(rule.Cidrs) == 0 && len(rule.CIDRRefs) == 0 {
+		return ErrSpecCIDROrRef
 	}
 
 	if maxAllowedCIDRs > 0 && len(rule.Cidrs) > maxAllowedCIDRs {

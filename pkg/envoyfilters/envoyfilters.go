@@ -24,11 +24,23 @@ var (
 	ErrNoHostsGiven = errors.New("no hosts were given, at least one host is needed")
 )
 
+// CIDRRef references a ConfigMap that contains a list of CIDRs.
+type CIDRRef struct {
+	// Namespace is the namespace of the ConfigMap.
+	Namespace string `json:"namespace"`
+	// Name is the name of the ConfigMap.
+	Name string `json:"name"`
+}
+
 // ACLRule contains a single ACL rule, consisting of a list of CIDRs, an action
 // and a rule type.
 type ACLRule struct {
 	// Cidrs contains a list of CIDR blocks to which the ACL rule applies
 	Cidrs []string `json:"cidrs"`
+	// CIDRRefs is an optional list of references to ConfigMaps that contain
+	// additional CIDR blocks. The CIDRs from all referenced ConfigMaps are
+	// merged with Cidrs before the rule is applied.
+	CIDRRefs []CIDRRef `json:"cidr_refs,omitempty"`
 	// Action defines if the rule is a DENY or an ALLOW rule
 	Action string `json:"action"`
 	// Type can either be "source_ip", "direct_remote_ip" or "remote_ip"
