@@ -4,12 +4,14 @@ import (
 	"encoding/json"
 	"fmt"
 
+	gardencorev1beta1 "github.com/gardener/gardener/pkg/apis/core/v1beta1"
 	extensionsv1alpha1 "github.com/gardener/gardener/pkg/apis/extensions/v1alpha1"
 	"github.com/gardener/gardener/pkg/apis/resources/v1alpha1"
 	. "github.com/gardener/gardener/pkg/utils/test/matchers"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	istionetworkingv1beta1 "istio.io/client-go/pkg/apis/networking/v1beta1"
+	autoscalingv1 "k8s.io/api/autoscaling/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -468,14 +470,14 @@ var _ = Describe("actuator unit test", func() {
 				extSpec := &extensionspec.ExtensionSpec{}
 				addRuleToSpec(extSpec, "DENY", "source_ip", []string{"0.0.0.0/0"})
 
-				Expect(ValidateExtensionSpec(extSpec, maxallowedCIDRs)).To(Succeed())
+				Expect(ValidateExtensionSpec(extSpec, maxallowedCIDRs, nil)).To(Succeed())
 			})
 		})
 
 		When("there is an extension resource without rules", func() {
 			It("Should return an error", func() {
 				extSpec := &extensionspec.ExtensionSpec{}
-				Expect(ValidateExtensionSpec(extSpec, maxallowedCIDRs)).To(Equal(ErrSpecRule))
+				Expect(ValidateExtensionSpec(extSpec, maxallowedCIDRs, nil)).To(Equal(ErrSpecRule))
 			})
 		})
 
@@ -484,7 +486,7 @@ var _ = Describe("actuator unit test", func() {
 				extSpec := &extensionspec.ExtensionSpec{}
 				addRuleToSpec(extSpec, "DENY", "nonexistent", []string{"0.0.0.0/0"})
 
-				Expect(ValidateExtensionSpec(extSpec, maxallowedCIDRs)).To(Equal(ErrSpecType))
+				Expect(ValidateExtensionSpec(extSpec, maxallowedCIDRs, nil)).To(Equal(ErrSpecType))
 			})
 		})
 
@@ -493,7 +495,7 @@ var _ = Describe("actuator unit test", func() {
 				extSpec := &extensionspec.ExtensionSpec{}
 				addRuleToSpec(extSpec, "NONEXISTENT", "remote_ip", []string{"0.0.0.0/0"})
 
-				Expect(ValidateExtensionSpec(extSpec, maxallowedCIDRs)).To(Equal(ErrSpecAction))
+				Expect(ValidateExtensionSpec(extSpec, maxallowedCIDRs, nil)).To(Equal(ErrSpecAction))
 			})
 		})
 
@@ -504,7 +506,7 @@ var _ = Describe("actuator unit test", func() {
 
 				// we're not testing for a specific error, as they come from the
 				// net package here - no need for us to test these
-				Expect(ValidateExtensionSpec(extSpec, maxallowedCIDRs)).ToNot(Succeed())
+				Expect(ValidateExtensionSpec(extSpec, maxallowedCIDRs, nil)).ToNot(Succeed())
 			})
 		})
 
@@ -519,7 +521,7 @@ var _ = Describe("actuator unit test", func() {
 
 				// we're not testing for a specific error, as they come from the
 				// net package here - no need for us to test these
-				Expect(ValidateExtensionSpec(extSpec, maxallowedCIDRs)).To(Equal(ErrSpecCIDR))
+				Expect(ValidateExtensionSpec(extSpec, maxallowedCIDRs, nil)).To(Equal(ErrSpecCIDROrRef))
 			})
 		})
 
@@ -530,7 +532,7 @@ var _ = Describe("actuator unit test", func() {
 
 				// we're not testing for a specific error, as they come from the
 				// net package here - no need for us to test these
-				Expect(ValidateExtensionSpec(extSpec, maxallowedCIDRs)).ToNot(Succeed())
+				Expect(ValidateExtensionSpec(extSpec, maxallowedCIDRs, nil)).ToNot(Succeed())
 			})
 		})
 		When("there is an extension resource with a rule with too many CIDRs", func() {
@@ -544,7 +546,7 @@ var _ = Describe("actuator unit test", func() {
 
 				// we're not testing for a specific error, as they come from the
 				// net package here - no need for us to test these
-				Expect(ValidateExtensionSpec(extSpec, maxallowedCIDRs)).To(Equal(ErrSpecTooManyCIDRs))
+				Expect(ValidateExtensionSpec(extSpec, maxallowedCIDRs, nil)).To(Equal(ErrSpecTooManyCIDRs))
 			})
 		})
 	})
@@ -656,6 +658,59 @@ var _ = Describe("applyDefaultRule", func() {
 		extSpec := &extensionspec.ExtensionSpec{}
 		applyDefaultRule(extSpec, nil)
 		Expect(extSpec.Rule).To(BeNil())
+	})
+})
+
+var _ = Describe("resolveCIDRRefs", func() {
+	var (
+		a              *actuator
+		shootNamespace string
+	)
+
+	BeforeEach(func() {
+		shootNamespace = createNewShootNamespace()
+		a = getNewActuator()
+	})
+
+	AfterEach(func() {
+		deleteNamespace(shootNamespace)
+	})
+
+	It("should resolve a cidrRef by looking up shoot resources and using ref- prefix", func() {
+		// Gardener copies the actual ConfigMap "cidr-configmap" into the shoot
+		// control-plane namespace as "ref-cidr-configmap".
+		cm := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Namespace: shootNamespace, Name: "ref-cidr-configmap"},
+			Data:       map[string]string{"cidrs": "- 172.16.0.0/12\n"},
+		}
+		Expect(k8sClient.Create(ctx, cm)).To(Succeed())
+
+		shootResources := []gardencorev1beta1.NamedResourceReference{
+			{
+				Name: "my-cidrs",
+				ResourceRef: autoscalingv1.CrossVersionObjectReference{
+					APIVersion: "v1",
+					Kind:       "ConfigMap",
+					Name:       "cidr-configmap",
+				},
+			},
+		}
+		rule := &envoyfilters.ACLRule{
+			Action:   "ALLOW",
+			Type:     "remote_ip",
+			CIDRRefs: []envoyfilters.CIDRRef{{Name: "my-cidrs"}},
+		}
+		Expect(a.resolveCIDRRefs(ctx, rule, shootNamespace, shootResources)).To(Succeed())
+		Expect(rule.Cidrs).To(ContainElement("172.16.0.0/12"))
+	})
+
+	It("should return error when cidrRef name is not found in shoot resources", func() {
+		rule := &envoyfilters.ACLRule{
+			Action:   "ALLOW",
+			Type:     "remote_ip",
+			CIDRRefs: []envoyfilters.CIDRRef{{Name: "unknown"}},
+		}
+		Expect(a.resolveCIDRRefs(ctx, rule, shootNamespace, nil)).NotTo(Succeed())
 	})
 })
 

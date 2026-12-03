@@ -95,7 +95,7 @@ func (o *ExtensionOptions) Complete() error {
 
 	// Fail fast on an invalid operator-provided default rule (the per-shoot
 	// maximum is not applied to the operator-configured default).
-	if err := controller.ValidateExtensionSpec(&extensionspec.ExtensionSpec{Rule: o.defaultRule}, 0); err != nil {
+	if err := controller.ValidateExtensionSpec(&extensionspec.ExtensionSpec{Rule: o.defaultRule}, 0, nil); err != nil {
 		return fmt.Errorf("invalid default rule: %w", err)
 	}
 

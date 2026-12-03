@@ -16,6 +16,56 @@ spec:
           - "1.2.3.4/24"
           - "10.250.0.0/16"
           - ...
+        # optional: pull additional CIDRs from a referenced ConfigMap
+        cidrRefs:
+          - name: "shared-cidrs"
+```
+
+CIDRs can also be sourced from ConfigMaps via `cidrRefs`. Each entry refers to a resource reference declared in 
+`spec.resources` of the same shoot object via the standard [Gardener referenced-resources](https://gardener.cloud/docs/gardener/extensions/referenced-resources/)
+mechanism. Gardener resolves the reference and copies the ConfigMap into the
+shoot's control-plane namespace on the seed before the extension reconciles.
+
+The referenced ConfigMap must have a `data.cidrs` key containing a YAML list of
+CIDR blocks. CIDRs from all referenced ConfigMaps are merged with the inline
+`cidrs` list and normalized (duplicates removed, subnets of broader CIDRs
+collapsed). At least one inline CIDR or one `cidrRef` must be provided.
+
+Full example:
+
+```yaml
+spec:
+  extensions:
+  - type: acl
+    providerConfig:
+      rule:
+        action: ALLOW
+        type: remote_ip
+        cidrRefs:
+          - name: shared-cidrs
+
+(...)
+
+  resources:
+  - name: shared-cidrs          # logical name used in cidrRefs
+    resourceRef:
+      apiVersion: v1
+      kind: ConfigMap
+      name: my-cidr-configmap   # the actual ConfigMap in the project namespace of the garden cluster
+```
+
+The referenced ConfigMap (e.g. in namespace `garden-myproject`):
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: my-cidr-configmap
+  namespace: garden-myproject
+data:
+  cidrs: |
+    - "10.0.0.0/8"
+    - "192.168.0.0/16"
 ```
 
 The extension also supports multiple ingress namespaces, e.g. when using

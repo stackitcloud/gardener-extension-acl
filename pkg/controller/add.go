@@ -129,12 +129,10 @@ func watchGateways(mgr manager.Manager) extensionscontroller.WatchBuilder {
 		}}}
 	}
 
-	gatewayPredicate := gatewayPredicate()
-
 	return extensionscontroller.NewWatchBuilder(func(ctrl controller.Controller) error {
 		return ctrl.Watch(source.Kind(mgr.GetCache(), &istionetworkingv1beta1.Gateway{},
 			handler.TypedEnqueueRequestsFromMapFunc(mapFunc),
-			gatewayPredicate,
+			gatewayPredicate(),
 		))
 	})
 }

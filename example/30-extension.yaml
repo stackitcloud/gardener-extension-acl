@@ -11,3 +11,5 @@ spec:
       type: remote_ip
       cidrs:
         - 0.0.0.0/0
+      cidrRefs:
+        - name: cidr-configmap

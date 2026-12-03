@@ -24,11 +24,24 @@ var (
 	ErrNoHostsGiven = errors.New("no hosts were given, at least one host is needed")
 )
 
+// CIDRRef references a Gardener resource reference by its logical name in the
+// shoot's spec.resources. Gardener copies the referenced ConfigMap into the
+// shoot control-plane namespace on the seed as "ref-<actual-name>".
+type CIDRRef struct {
+	// Name is the logical name of the resource reference as declared in the
+	// shoot's spec.resources list.
+	Name string `json:"name"`
+}
+
 // ACLRule contains a single ACL rule, consisting of a list of CIDRs, an action
 // and a rule type.
 type ACLRule struct {
 	// Cidrs contains a list of CIDR blocks to which the ACL rule applies
 	Cidrs []string `json:"cidrs"`
+	// CIDRRefs is an optional list of references to ConfigMaps that contain
+	// additional CIDR blocks. The CIDRs from all referenced ConfigMaps are
+	// merged with Cidrs before the rule is applied.
+	CIDRRefs []CIDRRef `json:"cidrRefs,omitempty"`
 	// Action defines if the rule is a DENY or an ALLOW rule
 	Action string `json:"action"`
 	// Type can either be "source_ip", "direct_remote_ip" or "remote_ip"
