@@ -30,7 +30,9 @@ The following lists known compatibility issues of this extension controller with
 
 | ACL Extension | Gardener | Action | Notes |
 | ------------- | -------- | ------ |  --- |
-| [`< v1.15.0`](https://github.com/stackitcloud/gardener-extension-acl/releases/tag/v1.15.0) | gardenlet featureGate `UseUnifiedHTTPProxyPort` | Older versions of the ACL extension do not create the necessary Envoy filters for the new unified port `8443`. You should update to a newer version of the extension and reconcile all shoots that use it **BEFORE** enabling the feature gate. |
+| [`< v1.15.0`](https://github.com/stackitcloud/gardener-extension-acl/releases/tag/v1.15.0) | gardenlet featureGate `UseUnifiedHTTPProxyPort` | Older versions of the ACL extension do not create the necessary Envoy filters for the new unified port `8443`. You should update to a newer version of the extension and reconcile all shoots that use it **BEFORE** enabling the feature gate. |       |
+| [`<= v1.21.0`](https://github.com/stackitcloud/gardener-extension-acl/releases/tag/v1.21.0) | [Control Plane Migration (CPM)](https://gardener.cloud/docs/gardener/control_plane_migration/) | Older versions of the ACL extensions do not create the necessary `OwnerReference`s for the cleanup of EnvoyFilters after CPM. You should reconcile your shoot cluster once **BEFORE** doing the CPM.| [Manual cleanup in the seed cluster](docs/troubleshoot.md)       |
+|               |          |        |       |
 
 ----
 
