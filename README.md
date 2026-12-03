@@ -157,9 +157,9 @@ To enable the extension using only the operator `Extension` resource, also add
 
 Before enabling an ACL, allow the egress networks of all required Garden API
 clients, including gardenlets and external monitoring, to avoid locking them
-out. Unlike Shoot reconciliation, Garden reconciliation does not automatically
-add Seed or Shoot network CIDRs. Use `additionalAllowedCidrs` for networks that
-must always remain allowed.
+out. Garden reconciliation automatically includes the runtime cluster's Pod
+and Node CIDRs in `ALLOW` rules, so in-cluster clients can continue reaching
+the API. Use `additionalAllowedCidrs` for other required egress networks.
 
 ## Background, Functionality & Limitations
 

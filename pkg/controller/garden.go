@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 
+	extensionscontroller "github.com/gardener/gardener/extensions/pkg/controller"
+	v1beta1constants "github.com/gardener/gardener/pkg/apis/core/v1beta1/constants"
 	extensionsv1alpha1 "github.com/gardener/gardener/pkg/apis/extensions/v1alpha1"
 	operatorv1alpha1 "github.com/gardener/gardener/pkg/apis/operator/v1alpha1"
 	"github.com/gardener/gardener/pkg/utils/managedresources"
@@ -13,6 +16,13 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"github.com/stackitcloud/gardener-extension-acl/pkg/envoyfilters"
 )
@@ -25,6 +35,19 @@ func (a *actuator) reconcileGarden(ctx context.Context, ex *extensionsv1alpha1.E
 	if err != nil {
 		return err
 	}
+
+	gardens := &operatorv1alpha1.GardenList{}
+	if err := a.client.List(ctx, gardens); err != nil {
+		return fmt.Errorf("failed to list Garden resources: %w", err)
+	}
+	if len(gardens.Items) != 1 {
+		return fmt.Errorf("expected exactly one Garden resource, found %d", len(gardens.Items))
+	}
+	alwaysAllowedCIDRs := slices.Concat(
+		gardens.Items[0].Spec.RuntimeCluster.Networking.Pods,
+		gardens.Items[0].Spec.RuntimeCluster.Networking.Nodes,
+		a.extensionConfig.AdditionalAllowedCIDRs,
+	)
 
 	data := map[string][]byte{}
 	for _, name := range []string{
@@ -50,7 +73,7 @@ func (a *actuator) reconcileGarden(ctx context.Context, ex *extensionsv1alpha1.E
 			// Each Gateway server represents one SNI filter chain. Matching one
 			// host protects all its aliases without inserting duplicate filters.
 			filterSpec, err := envoyfilters.BuildAPIEnvoyFilterSpecForHelmChart(
-				spec.Rule, server.Hosts, a.extensionConfig.AdditionalAllowedCIDRs, gateway.Spec.Selector,
+				spec.Rule, server.Hosts, alwaysAllowedCIDRs, gateway.Spec.Selector,
 			)
 			if err != nil {
 				return err
@@ -77,4 +100,42 @@ func (a *actuator) reconcileGarden(ctx context.Context, ex *extensionsv1alpha1.E
 		return fmt.Errorf("virtual Garden API gateways have no servers")
 	}
 	return managedresources.CreateForSeed(ctx, a.client, ex.Namespace, ResourceNameGarden, false, data)
+}
+
+func gardenNetworkingPredicate() predicate.TypedPredicate[*operatorv1alpha1.Garden] {
+	return predicate.TypedFuncs[*operatorv1alpha1.Garden]{
+		UpdateFunc: func(e event.TypedUpdateEvent[*operatorv1alpha1.Garden]) bool {
+			oldNetworks := e.ObjectOld.Spec.RuntimeCluster.Networking
+			newNetworks := e.ObjectNew.Spec.RuntimeCluster.Networking
+
+			oldPods := slices.Clone(oldNetworks.Pods)
+			newPods := slices.Clone(newNetworks.Pods)
+			oldNodes := slices.Clone(oldNetworks.Nodes)
+			newNodes := slices.Clone(newNetworks.Nodes)
+			slices.Sort(oldPods)
+			slices.Sort(newPods)
+			slices.Sort(oldNodes)
+			slices.Sort(newNodes)
+
+			return !slices.Equal(oldPods, newPods) || !slices.Equal(oldNodes, newNodes)
+		},
+	}
+}
+
+func watchGarden(mgr manager.Manager) extensionscontroller.WatchBuilder {
+	mapFunc := func(_ context.Context, _ *operatorv1alpha1.Garden) []reconcile.Request {
+		return []reconcile.Request{{
+			NamespacedName: client.ObjectKey{
+				Namespace: v1beta1constants.GardenNamespace,
+				Name:      Type,
+			},
+		}}
+	}
+
+	return extensionscontroller.NewWatchBuilder(func(ctrl controller.Controller) error {
+		return ctrl.Watch(source.Kind(mgr.GetCache(), &operatorv1alpha1.Garden{},
+			handler.TypedEnqueueRequestsFromMapFunc(mapFunc),
+			gardenNetworkingPredicate(),
+		))
+	})
 }

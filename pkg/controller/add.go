@@ -67,7 +67,9 @@ func AddToManager(ctx context.Context, mgr manager.Manager) error {
 // The opts.Reconciler is being set with a newly instantiated actuator.
 func AddToManagerWithOptions(ctx context.Context, mgr manager.Manager, opts *AddOptions) error {
 	var watchBuilder extensionscontroller.WatchBuilder
-	if opts.ExtensionClass != extensionsv1alpha1.ExtensionClassGarden {
+	if opts.ExtensionClass == extensionsv1alpha1.ExtensionClassGarden {
+		watchBuilder = watchGarden(mgr)
+	} else {
 		watchBuilder = watchInfrastructure(mgr)
 	}
 
