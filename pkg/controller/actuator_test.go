@@ -34,12 +34,25 @@ var _ = Describe("Garden ACL reconciliation", func() {
 		istioNamespace string
 		ext            *extensionsv1alpha1.Extension
 		gateway        *istionetworkingv1beta1.Gateway
+		garden         *operatorv1alpha1.Garden
 	)
 
 	BeforeEach(func() {
 		gardenNamespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "garden-runtime-"}}
 		Expect(k8sClient.Create(ctx, gardenNamespace)).To(Succeed())
 		namespace = gardenNamespace.Name
+		garden = &operatorv1alpha1.Garden{
+			ObjectMeta: metav1.ObjectMeta{Name: "runtime"},
+			Spec: operatorv1alpha1.GardenSpec{
+				RuntimeCluster: operatorv1alpha1.RuntimeCluster{
+					Networking: operatorv1alpha1.RuntimeNetworking{
+						Pods:  []string{"10.1.0.0/16"},
+						Nodes: []string{"172.18.0.0/24"},
+					},
+				},
+			},
+		}
+		Expect(k8sClient.Create(ctx, garden)).To(Succeed())
 		istioNamespace = createNewIstioNamespace()
 		selector := map[string]string{"app": "istio-ingressgateway", "istio": istioNamespace}
 		createNewIstioDeployment(istioNamespace, selector)
@@ -57,6 +70,7 @@ var _ = Describe("Garden ACL reconciliation", func() {
 	})
 
 	AfterEach(func() {
+		Expect(k8sClient.Delete(ctx, garden)).To(Succeed())
 		deleteNamespace(namespace)
 		deleteNamespace(istioNamespace)
 	})
@@ -95,6 +109,8 @@ var _ = Describe("Garden ACL reconciliation", func() {
 			hosts = append(hosts, filter.Spec.ConfigPatches[0].Match.GetListener().FilterChain.Sni)
 			Expect(raw).To(ContainSubstring("192.0.2.0"))
 			Expect(raw).To(ContainSubstring("198.51.100.0"))
+			Expect(raw).To(ContainSubstring("10.1.0.0"))
+			Expect(raw).To(ContainSubstring("172.18.0.0"))
 			Expect(raw).NotTo(ContainSubstring("acl-vpn"))
 			Expect(raw).NotTo(ContainSubstring("acl-ingress"))
 			Expect(k8sClient.Create(ctx, filter)).To(Succeed())
@@ -117,6 +133,8 @@ var _ = Describe("Garden ACL reconciliation", func() {
 		for _, raw := range readResources() {
 			Expect(raw).To(ContainSubstring("203.0.113.0"))
 			Expect(raw).NotTo(ContainSubstring("192.0.2.0"))
+			Expect(raw).To(ContainSubstring("10.1.0.0"))
+			Expect(raw).To(ContainSubstring("172.18.0.0"))
 		}
 	})
 

@@ -19,6 +19,7 @@ import (
 
 	gardencorev1beta1 "github.com/gardener/gardener/pkg/apis/core/v1beta1"
 	extensionsv1alpha1 "github.com/gardener/gardener/pkg/apis/extensions/v1alpha1"
+	operatorv1alpha1 "github.com/gardener/gardener/pkg/apis/operator/v1alpha1"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	istionetworkingv1beta1 "istio.io/client-go/pkg/apis/networking/v1beta1"
@@ -45,6 +46,48 @@ var _ = Describe("infrastructurePredicate", func() {
 	Describe("#Create", func() {
 		It("should return false", func() {
 			Expect(p.Create(event.TypedCreateEvent[*extensionsv1alpha1.Infrastructure]{})).To(BeFalse())
+		})
+	})
+
+	var _ = Describe("gardenNetworkingPredicate", func() {
+		var (
+			p      predicate.TypedPredicate[*operatorv1alpha1.Garden]
+			garden *operatorv1alpha1.Garden
+		)
+
+		BeforeEach(func() {
+			p = gardenNetworkingPredicate()
+			garden = &operatorv1alpha1.Garden{
+				Spec: operatorv1alpha1.GardenSpec{
+					RuntimeCluster: operatorv1alpha1.RuntimeCluster{
+						Networking: operatorv1alpha1.RuntimeNetworking{
+							Pods:  []string{"10.1.0.0/16", "10.2.0.0/16"},
+							Nodes: []string{"172.18.0.0/24", "172.19.0.0/24"},
+						},
+					},
+				},
+			}
+		})
+
+		It("reconciles when pod or node CIDRs change", func() {
+			updated := garden.DeepCopy()
+			updated.Spec.RuntimeCluster.Networking.Pods = []string{"10.3.0.0/16"}
+			Expect(p.Update(event.TypedUpdateEvent[*operatorv1alpha1.Garden]{ObjectOld: garden, ObjectNew: updated})).To(BeTrue())
+
+			updated = garden.DeepCopy()
+			updated.Spec.RuntimeCluster.Networking.Nodes = []string{"172.20.0.0/24"}
+			Expect(p.Update(event.TypedUpdateEvent[*operatorv1alpha1.Garden]{ObjectOld: garden, ObjectNew: updated})).To(BeTrue())
+		})
+
+		It("ignores unrelated changes and reordered CIDRs", func() {
+			updated := garden.DeepCopy()
+			slices.Reverse(updated.Spec.RuntimeCluster.Networking.Pods)
+			slices.Reverse(updated.Spec.RuntimeCluster.Networking.Nodes)
+			Expect(p.Update(event.TypedUpdateEvent[*operatorv1alpha1.Garden]{ObjectOld: garden, ObjectNew: updated})).To(BeFalse())
+
+			updated = garden.DeepCopy()
+			updated.Spec.RuntimeCluster.Ingress.Domains = []operatorv1alpha1.DNSDomain{{Name: "example.com"}}
+			Expect(p.Update(event.TypedUpdateEvent[*operatorv1alpha1.Garden]{ObjectOld: garden, ObjectNew: updated})).To(BeFalse())
 		})
 	})
 
