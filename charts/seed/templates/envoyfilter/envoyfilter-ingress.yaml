@@ -7,5 +7,12 @@ metadata:
   namespace: {{ $entry.namespace }}
   labels:
     {{- include "gardener-extension.labels" $ | nindent 4 }}
+  ownerReferences:
+    - apiVersion: {{ $.Values.namespaceOwnerRef.apiVersion }}
+      kind: {{ $.Values.namespaceOwnerRef.kind }}
+      name: {{ $.Values.namespaceOwnerRef.name }}
+      uid: {{ $.Values.namespaceOwnerRef.uid }}
+      controller: true
+      blockOwnerDeletion: true
 spec: {{- $entry.spec | toYaml | nindent 2 }}
 {{- end }}
