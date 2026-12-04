@@ -22,6 +22,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	istionetworkingv1beta1 "istio.io/client-go/pkg/apis/networking/v1beta1"
+	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 )
@@ -118,6 +119,51 @@ var _ = Describe("gatewayPredicate", func() {
 	Describe("#Generic", func() {
 		It("should return false", func() {
 			Expect(p.Generic(event.TypedGenericEvent[*istionetworkingv1beta1.Gateway]{})).To(BeFalse())
+		})
+	})
+})
+
+var _ = Describe("cidrConfigMapPredicate", func() {
+	var p predicate.TypedPredicate[*corev1.ConfigMap]
+
+	BeforeEach(func() {
+		p = cidrConfigMapPredicate()
+	})
+
+	Describe("#Create", func() {
+		It("should return true", func() {
+			Expect(p.Create(event.TypedCreateEvent[*corev1.ConfigMap]{})).To(BeTrue())
+		})
+	})
+
+	Describe("#Delete", func() {
+		It("should return false", func() {
+			Expect(p.Delete(event.TypedDeleteEvent[*corev1.ConfigMap]{})).To(BeFalse())
+		})
+	})
+
+	Describe("#Generic", func() {
+		It("should return false", func() {
+			Expect(p.Generic(event.TypedGenericEvent[*corev1.ConfigMap]{})).To(BeFalse())
+		})
+	})
+
+	Describe("#Update", func() {
+		It("should return true if cidrs data changed", func() {
+			old := &corev1.ConfigMap{Data: map[string]string{"cidrs": "- 1.2.3.4/32"}}
+			new := &corev1.ConfigMap{Data: map[string]string{"cidrs": "- 1.2.3.4/32\n- 5.6.7.8/32"}}
+			Expect(p.Update(event.TypedUpdateEvent[*corev1.ConfigMap]{ObjectOld: old, ObjectNew: new})).To(BeTrue())
+		})
+
+		It("should return false if cidrs data did not change", func() {
+			cm := &corev1.ConfigMap{Data: map[string]string{"cidrs": "- 1.2.3.4/32"}}
+			Expect(p.Update(event.TypedUpdateEvent[*corev1.ConfigMap]{ObjectOld: cm, ObjectNew: cm})).To(BeFalse())
+		})
+
+		It("should return false if an unrelated key changed", func() {
+			old := &corev1.ConfigMap{Data: map[string]string{"cidrs": "- 1.2.3.4/32", "other": "a"}}
+			new := &corev1.ConfigMap{Data: map[string]string{"cidrs": "- 1.2.3.4/32", "other": "b"}}
+			Expect(p.Update(event.TypedUpdateEvent[*corev1.ConfigMap]{ObjectOld: old, ObjectNew: new})).To(BeFalse())
 		})
 	})
 })

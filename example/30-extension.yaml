@@ -11,3 +11,6 @@ spec:
       type: remote_ip
       cidrs:
         - 0.0.0.0/0
+      cidr_refs:
+        - name: cidr-configmap
+          namespace: shoot
