@@ -100,6 +100,11 @@ Alternatively, apply the operator [Extension resource](./example/extension.yaml)
 to the **runtime cluster**. Set its chart and image references to a published
 version containing runtime-cluster support.
 
+The operator must support `spec.deployment.extension.injectGardenKubeconfigInRuntimeCluster`
+(introduced by [gardener/gardener#16002](https://github.com/gardener/gardener/pull/16002)).
+The example enables this option so that the operator injects the virtual Garden
+kubeconfig, CA data, and renewable token into the runtime controller.
+
 The resource advertises compatibility with both `shoot` and `garden`.
 The operator deploys the controller into the runtime cluster when the extension
 is enabled for the Garden. It automatically injects the Helm values selecting
@@ -135,6 +140,7 @@ Runtime deployment values are configured separately from seed values:
 spec:
   deployment:
     extension:
+      injectGardenKubeconfigInRuntimeCluster: true
       runtimeClusterValues:
         additionalAllowedCidrs:
           - "198.51.100.0/24" # Replace with required infrastructure/client egress networks.
@@ -160,6 +166,45 @@ clients, including gardenlets and external monitoring, to avoid locking them
 out. Garden reconciliation automatically includes the runtime cluster's Pod
 and Node CIDRs in `ALLOW` rules, so in-cluster clients can continue reaching
 the API. Use `additionalAllowedCidrs` for other required egress networks.
+
+For Garden `ALLOW` rules, the runtime controller also discovers egress CIDRs
+reported for ManagedSeeds through their associated Shoot status and includes
+them in the allow-list. It watches ManagedSeeds and Shoots in the `garden`
+namespace of the **virtual Garden cluster** through the kubeconfig injected by
+gardener-operator (`GARDEN_KUBECONFIG`, enabled by
+`spec.deployment.extension.injectGardenKubeconfigInRuntimeCluster`). The
+operator manages the projected kubeconfig and renews its token.
+
+The required read-only Role and RoleBinding in the virtual Garden's `garden`
+namespace are part of the admission virtual-cluster chart
+(`spec.deployment.admission.virtualCluster`), which gardener-operator deploys
+automatically. They are bound to the ServiceAccount of the injected kubeconfig,
+currently `kube-system/extension`. If a future operator version uses a different
+ServiceAccount, override `runtimeExtension.serviceAccount` in
+`spec.deployment.admission.values`.
+
+The operator only injects the kubeconfig once the virtual Garden is available and
+only deploys the admission virtual-cluster chart once the Garden has been
+reconciled successfully, which in turn waits for this extension. To avoid a
+deadlock, the controller does not fail if the kubeconfig has not been injected
+yet or the virtual Garden cache cannot sync, for example because the RBAC is
+still missing. It then reconciles without ManagedSeed egress CIDRs and logs
+this. As soon as the cache has synced, the ManagedSeed and Shoot watches trigger
+a reconciliation that adds them. When first enabling an `ALLOW` rule, gardenlets
+of ManagedSeeds might therefore be denied access to the virtual Garden for a
+short time; add their egress networks to `additionalAllowedCidrs` if this is not
+acceptable.
+
+The operator deploys the runtime controller in `runtime-extension-acl`, separate
+from the virtual Garden API Service in `garden`. The controller's pod template
+therefore includes the cross-namespace
+`networking.resources.gardener.cloud/to-garden-virtual-garden-kube-apiserver-tcp-443=allowed`
+label for Gardener's NetworkPolicies.
+
+ManagedSeed Shoots whose infrastructure provider does not
+report stable `status.networking.egressCIDRs` cannot be discovered this way;
+add those networks, and egress networks for unmanaged Seeds, to
+`runtimeClusterValues.additionalAllowedCidrs`.
 
 ## Background, Functionality & Limitations
 

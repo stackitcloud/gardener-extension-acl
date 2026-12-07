@@ -24,6 +24,7 @@ import (
 	extensionsv1alpha1 "github.com/gardener/gardener/pkg/apis/extensions/v1alpha1"
 	istionetworkingv1beta1 "istio.io/client-go/pkg/apis/networking/v1beta1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/cluster"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -56,6 +57,8 @@ type AddOptions struct {
 	IgnoreOperationAnnotation bool
 	// ExtensionClass defines the extension class this extension is responsible for.
 	ExtensionClass extensionsv1alpha1.ExtensionClass
+	// GardenCluster is the optional virtual Garden cluster used for Garden-class Extensions.
+	GardenCluster cluster.Cluster
 }
 
 // AddToManager adds a controller with the default Options to the given Controller Manager.
@@ -68,17 +71,18 @@ func AddToManager(ctx context.Context, mgr manager.Manager) error {
 func AddToManagerWithOptions(ctx context.Context, mgr manager.Manager, opts *AddOptions) error {
 	var watchBuilder extensionscontroller.WatchBuilder
 	if opts.ExtensionClass == extensionsv1alpha1.ExtensionClassGarden {
-		watchBuilder = watchGarden(mgr)
+		watchBuilder = watchGarden(mgr, opts.GardenCluster)
 	} else {
-		watchBuilder = watchInfrastructure(mgr)
+		watchBuilder = extensionscontroller.NewWatchBuilder(
+			append(watchInfrastructure(mgr), watchGateways(mgr)...)...,
+		)
 	}
 
 	return extension.Add(mgr, extension.AddArgs{
-		Actuator:          NewActuator(mgr, opts.ExtensionConfig),
+		Actuator:          NewActuator(mgr, opts.ExtensionConfig, opts.GardenCluster),
 		ControllerOptions: opts.ControllerOptions,
 		Name:              Type + suffix,
 		FinalizerSuffix:   Type + suffix,
-		Resync:            0,
 		Predicates:        extension.DefaultPredicates(ctx, mgr, DefaultAddOptions.IgnoreOperationAnnotation),
 		Type:              Type,
 		ExtensionClasses:  []extensionsv1alpha1.ExtensionClass{opts.ExtensionClass},

@@ -16,15 +16,15 @@ spec:
           ociRepository:
             ref: charts/acl-admission-application
     extension:
+      injectGardenKubeconfigInRuntimeCluster: true
       helm:
         ociRepository:
           ref: charts/acl
   resources:
-    - autoEnable:
-        - shoot
-      clusterCompatibility:
+    - clusterCompatibility:
         - shoot
         - garden
       kind: Extension
       primary: true
+      reconcileTimeout: 3m0s
       type: acl

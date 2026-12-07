@@ -49,6 +49,7 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
+	"sigs.k8s.io/controller-runtime/pkg/cluster"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	k8syaml "sigs.k8s.io/yaml"
 
@@ -95,17 +96,25 @@ type ExtensionState struct {
 }
 
 // NewActuator returns an actuator responsible for Extension resources.
-func NewActuator(mgr manager.Manager, cfg config.Config) extension.Actuator {
-	return &actuator{
+// gardenCluster is the optional virtual Garden cluster used for Garden-class Extensions.
+func NewActuator(mgr manager.Manager, cfg config.Config, gardenCluster cluster.Cluster) extension.Actuator {
+	a := &actuator{
 		extensionConfig: cfg,
 		client:          mgr.GetClient(),
 		config:          mgr.GetConfig(),
 		decoder:         serializer.NewCodecFactory(mgr.GetScheme(), serializer.EnableStrict).UniversalDecoder(),
 	}
+	if gardenCluster != nil {
+		a.gardenReader = gardenCluster.GetClient()
+		a.gardenSynced = informersSynced(gardenCluster.GetCache())
+	}
+	return a
 }
 
 type actuator struct {
 	client          client.Client
+	gardenReader    client.Reader
+	gardenSynced    func(context.Context) bool
 	config          *rest.Config
 	decoder         runtime.Decoder
 	extensionConfig config.Config
@@ -116,7 +125,7 @@ type actuator struct {
 //nolint:gocyclo // this is the main reconcile loop
 func (a *actuator) Reconcile(ctx context.Context, log logr.Logger, ex *extensionsv1alpha1.Extension) error {
 	if ex.Spec.Class != nil && *ex.Spec.Class == extensionsv1alpha1.ExtensionClassGarden {
-		return a.reconcileGarden(ctx, ex)
+		return a.reconcileGarden(ctx, log, ex)
 	}
 
 	cluster, err := helper.GetClusterForExtension(ctx, a.client, ex)
