@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 
@@ -8,6 +9,7 @@ import (
 	extensionsv1alpha1 "github.com/gardener/gardener/pkg/apis/extensions/v1alpha1"
 	operatorv1alpha1 "github.com/gardener/gardener/pkg/apis/operator/v1alpha1"
 	"github.com/gardener/gardener/pkg/apis/resources/v1alpha1"
+	seedmanagementv1alpha1 "github.com/gardener/gardener/pkg/apis/seedmanagement/v1alpha1"
 	"github.com/gardener/gardener/pkg/utils/managedresources"
 	. "github.com/gardener/gardener/pkg/utils/test/matchers"
 	. "github.com/onsi/ginkgo/v2"
@@ -19,6 +21,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 
@@ -66,6 +69,7 @@ var _ = Describe("Garden ACL reconciliation", func() {
 		ext.Spec.Class = ptr.To(extensionsv1alpha1.ExtensionClassGarden)
 		Expect(k8sClient.Update(ctx, ext)).To(Succeed())
 		a = getNewActuator()
+		a.gardenReader = newFakeVirtualGardenClient()
 		a.extensionConfig.AdditionalAllowedCIDRs = []string{"198.51.100.0/24"}
 	})
 
@@ -138,6 +142,58 @@ var _ = Describe("Garden ACL reconciliation", func() {
 		}
 	})
 
+	It("allows egress CIDRs reported by ManagedSeed Shoots once the virtual Garden cache has synced", func() {
+		synced := false
+		a.gardenSynced = func(context.Context) bool { return synced }
+		a.gardenReader = newFakeVirtualGardenClient(
+			&seedmanagementv1alpha1.ManagedSeed{
+				ObjectMeta: metav1.ObjectMeta{Name: "managed-seed", Namespace: "garden"},
+				Spec: seedmanagementv1alpha1.ManagedSeedSpec{
+					Shoot: &seedmanagementv1alpha1.Shoot{Name: "managed-seed-shoot"},
+				},
+			},
+			&gardencorev1beta1.Shoot{
+				ObjectMeta: metav1.ObjectMeta{Name: "managed-seed-shoot", Namespace: "garden"},
+				Status: gardencorev1beta1.ShootStatus{
+					Networking: &gardencorev1beta1.NetworkingStatus{
+						EgressCIDRs: []string{"203.0.113.8/32"},
+					},
+				},
+			},
+		)
+
+		Expect(a.Reconcile(ctx, logger, ext)).To(Succeed())
+		for _, raw := range readResources() {
+			Expect(raw).To(ContainSubstring("192.0.2.0"))
+			Expect(raw).NotTo(ContainSubstring("203.0.113.8"))
+		}
+
+		synced = true
+		Expect(a.Reconcile(ctx, logger, ext)).To(Succeed())
+		for _, raw := range readResources() {
+			Expect(raw).To(ContainSubstring("203.0.113.8"))
+		}
+	})
+
+	It("reconciles ALLOW rules without ManagedSeed egress CIDRs if no Garden kubeconfig was injected", func() {
+		a.gardenReader = nil
+
+		Expect(a.Reconcile(ctx, logger, ext)).To(Succeed())
+		for _, raw := range readResources() {
+			Expect(raw).To(ContainSubstring("192.0.2.0"))
+			Expect(raw).To(ContainSubstring("10.1.0.0"))
+		}
+	})
+
+	It("does not request Garden API access for DENY rules", func() {
+		a.gardenReader = nil
+		ext.Spec.ProviderConfig = &runtime.RawExtension{
+			Raw: []byte(`{"rule":{"action":"DENY","type":"remote_ip","cidrs":["192.0.2.0/24"]}}`),
+		}
+
+		Expect(a.Reconcile(ctx, logger, ext)).To(Succeed())
+	})
+
 	It("rejects a missing rule without creating resources", func() {
 		ext.Spec.ProviderConfig = nil
 		Expect(a.Reconcile(ctx, logger, ext)).To(MatchError(ErrSpecRule))
@@ -154,11 +210,15 @@ var _ = Describe("Garden ACL reconciliation", func() {
 
 	It("restores and deletes Garden resources without deleting Shoot resources", func() {
 		Expect(managedresources.CreateForSeed(ctx, k8sClient, namespace, ResourceNameSeed, false, map[string][]byte{})).To(Succeed())
+		Expect(k8sClient.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+			Name: "garden-access-extension", Namespace: namespace,
+		}})).To(Succeed())
 		Expect(a.Restore(ctx, logger, ext)).To(Succeed())
 		Expect(readResources()).To(HaveLen(1))
 		Expect(a.Delete(ctx, logger, ext)).To(Succeed())
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: ResourceNameGarden, Namespace: namespace}, &v1alpha1.ManagedResource{})).To(BeNotFoundError())
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: ResourceNameSeed, Namespace: namespace}, &v1alpha1.ManagedResource{})).To(Succeed())
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "garden-access-extension", Namespace: namespace}, &corev1.Secret{})).To(Succeed())
 	})
 })
 

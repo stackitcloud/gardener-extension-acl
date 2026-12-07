@@ -3,3 +3,10 @@ gardener:
     serviceAccount: {}
 #     name: gardener-extension-admission-acl
 #     namespace: kube-system
+
+# ServiceAccount of the operator-injected virtual Garden kubeconfig of the runtime extension
+# (spec.deployment.extension.injectGardenKubeconfigInRuntimeCluster).
+runtimeExtension:
+  serviceAccount:
+    name: extension
+    namespace: kube-system

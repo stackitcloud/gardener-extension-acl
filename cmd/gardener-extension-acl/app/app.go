@@ -124,6 +124,22 @@ func (o *Options) run(ctx context.Context) error {
 		return fmt.Errorf("could not update manager scheme: %s", err)
 	}
 
+	if class == extensionsv1alpha1.ExtensionClassGarden {
+		gardenCluster, err := controller.NewVirtualGardenCluster(mgr.GetLogger().WithName("virtual-garden"))
+		if err != nil {
+			return fmt.Errorf("could not create virtual Garden cluster: %w", err)
+		}
+		if gardenCluster == nil {
+			mgr.GetLogger().Info("Virtual Garden kubeconfig has not been injected, ManagedSeed egress CIDRs are not allowed",
+				"env", controller.GardenKubeconfigEnv)
+		} else {
+			if err := mgr.Add(gardenCluster); err != nil {
+				return fmt.Errorf("could not add virtual Garden cluster to manager: %w", err)
+			}
+			controller.DefaultAddOptions.GardenCluster = gardenCluster
+		}
+	}
+
 	ctrlConfig := o.extensionOptions.Completed()
 	ctrlConfig.ApplyHealthCheckConfig(&healthcheck.DefaultAddOptions.HealthCheckConfig)
 	ctrlConfig.Apply(&controller.DefaultAddOptions.ExtensionConfig)
