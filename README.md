@@ -127,11 +127,40 @@ spec:
             - "203.0.113.0/24" # Replace with your trusted client networks.
 ```
 
-The runtime controller protects the **virtual Garden Kubernetes API server** by
-applying ACLs to its Istio SNI filter chains, including API aliases using a
-wildcard certificate. It does not configure Shoot VPN, HTTP proxy or ingress
-filters in the runtime cluster, nor protect the runtime cluster's own API or
-other Garden ingress endpoints.
+The runtime controller protects **all Istio Gateways in the Garden namespace**
+with `rule`, including the virtual Garden Kubernetes API server, the dashboard,
+discovery server, and observability endpoints. This also covers Gateways created
+after the extension starts reconciling. The API Gateway is required; the
+wildcard-certificate API Gateway is protected when present.
+
+Use `gatewayRules` to override the common rule for a specific Gateway, keyed by
+its resource name. For example, to allow a different client range to the
+dashboard while other Gateways continue to use `rule`:
+
+```yaml
+      providerConfig:
+        rule:
+          action: ALLOW
+          type: remote_ip
+          cidrs: ["203.0.113.0/24"]
+        gatewayRules:
+          gardener-dashboard:
+            rule:
+              action: ALLOW
+              type: remote_ip
+              cidrs: ["198.51.100.0/24"]
+```
+
+Each override replaces `rule` completely. Its Gateway must exist or
+reconciliation fails. Runtime Pod/Node CIDRs and `additionalAllowedCidrs` are
+added to every `ALLOW` rule, while ManagedSeed egress CIDRs are added only to
+the API Gateway's `ALLOW` rule. `rule` remains mandatory unless a `defaultRule`
+is configured.
+
+This does not configure Shoot VPN, HTTP proxy or ingress filters in the runtime
+cluster or protect the runtime cluster's own API. Ensure the common rule or a
+Gateway-specific override allows required monitoring, health-check, and
+discovery clients.
 
 Runtime deployment values are configured separately from seed values:
 

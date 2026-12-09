@@ -2,7 +2,6 @@ package controller
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -13,12 +12,13 @@ import (
 	extensionsv1alpha1 "github.com/gardener/gardener/pkg/apis/extensions/v1alpha1"
 	operatorv1alpha1 "github.com/gardener/gardener/pkg/apis/operator/v1alpha1"
 	seedmanagementv1alpha1 "github.com/gardener/gardener/pkg/apis/seedmanagement/v1alpha1"
+	"github.com/gardener/gardener/pkg/client/kubernetes"
 	"github.com/gardener/gardener/pkg/utils/managedresources"
 	"github.com/go-logr/logr"
 	istionetworkv1alpha3 "istio.io/client-go/pkg/apis/networking/v1alpha3"
 	istionetworkv1beta1 "istio.io/client-go/pkg/apis/networking/v1beta1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
@@ -32,7 +32,7 @@ import (
 	"github.com/stackitcloud/gardener-extension-acl/pkg/envoyfilters"
 )
 
-// ResourceNameGarden is the ManagedResource containing the virtual Garden API ACLs.
+// ResourceNameGarden is the ManagedResource containing the virtual Garden ACLs.
 const ResourceNameGarden = "acl-garden"
 
 func (a *actuator) reconcileGarden(ctx context.Context, log logr.Logger, ex *extensionsv1alpha1.Extension) error {
@@ -48,31 +48,104 @@ func (a *actuator) reconcileGarden(ctx context.Context, log logr.Logger, ex *ext
 	if len(gardens.Items) != 1 {
 		return fmt.Errorf("expected exactly one Garden resource, found %d", len(gardens.Items))
 	}
+
+	gateways := &istionetworkv1beta1.GatewayList{}
+	if err := a.client.List(ctx, gateways, client.InNamespace(ex.Namespace)); err != nil {
+		return fmt.Errorf("failed to list virtual Garden gateways: %w", err)
+	}
+	apiGatewayFound := false
+	for i := range gateways.Items {
+		if gateways.Items[i].Name == operatorv1alpha1.DeploymentNameVirtualGardenKubeAPIServer {
+			apiGatewayFound = true
+			break
+		}
+	}
+	if !apiGatewayFound {
+		return fmt.Errorf("virtual Garden API gateway %s was not found", operatorv1alpha1.DeploymentNameVirtualGardenKubeAPIServer)
+	}
+	for name := range spec.GatewayRules {
+		found := false
+		for i := range gateways.Items {
+			if gateways.Items[i].Name == name {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return fmt.Errorf("configured virtual Garden gateway %s was not found", name)
+		}
+	}
+
+	type gatewayRule struct {
+		name       string
+		rule       *envoyfilters.ACLRule
+		cidrs      []string
+		namePrefix string
+	}
+	ruleFor := func(name string) *envoyfilters.ACLRule {
+		if gateway, ok := spec.GatewayRules[name]; ok && gateway.Rule != nil {
+			return gateway.Rule
+		}
+		return spec.Rule
+	}
+	apiGatewayNames := map[string]struct{}{
+		operatorv1alpha1.DeploymentNameVirtualGardenKubeAPIServer:               {},
+		operatorv1alpha1.DeploymentNameVirtualGardenKubeAPIServer + "-wildcard": {},
+	}
+
+	// Only API traffic is used by gardenlets, so only an ALLOW rule on an API
+	// Gateway needs the egress CIDRs of ManagedSeed Shoots.
 	var managedSeedCIDRs []string
-	if strings.EqualFold(spec.Rule.Action, "ALLOW") {
+	needsManagedSeedCIDRs := false
+	for i := range gateways.Items {
+		if _, isAPIGateway := apiGatewayNames[gateways.Items[i].Name]; isAPIGateway &&
+			strings.EqualFold(ruleFor(gateways.Items[i].Name).Action, "ALLOW") {
+			needsManagedSeedCIDRs = true
+			break
+		}
+	}
+	if needsManagedSeedCIDRs {
 		managedSeedCIDRs, err = a.availableManagedSeedEgressCIDRs(ctx, log)
 		if err != nil {
 			return err
 		}
 	}
-	alwaysAllowedCIDRs := slices.Concat(
+	baseAllowedCIDRs := slices.Concat(
 		gardens.Items[0].Spec.RuntimeCluster.Networking.Pods,
 		gardens.Items[0].Spec.RuntimeCluster.Networking.Nodes,
-		managedSeedCIDRs,
 		a.extensionConfig.AdditionalAllowedCIDRs,
 	)
 
+	gatewayNames := make([]string, 0, len(gateways.Items))
+	for i := range gateways.Items {
+		gatewayNames = append(gatewayNames, gateways.Items[i].Name)
+	}
+	slices.Sort(gatewayNames)
+	var gatewayRules []gatewayRule
+	for _, name := range gatewayNames {
+		rule := ruleFor(name)
+		cidrs := baseAllowedCIDRs
+		namePrefix := "acl-gateway"
+		if _, isAPIGateway := apiGatewayNames[name]; isAPIGateway {
+			namePrefix = "acl-api"
+			if strings.EqualFold(rule.Action, "ALLOW") {
+				cidrs = slices.Concat(baseAllowedCIDRs, managedSeedCIDRs)
+			}
+		}
+		gatewayRules = append(gatewayRules, gatewayRule{
+			name:       name,
+			rule:       rule,
+			cidrs:      cidrs,
+			namePrefix: namePrefix,
+		})
+	}
+
 	data := map[string][]byte{}
-	for _, name := range []string{
-		operatorv1alpha1.DeploymentNameVirtualGardenKubeAPIServer,
-		operatorv1alpha1.DeploymentNameVirtualGardenKubeAPIServer + "-wildcard",
-	} {
+	for _, gw := range gatewayRules {
+		name := gw.name
 		gateway := &istionetworkv1beta1.Gateway{}
 		if err := a.client.Get(ctx, client.ObjectKey{Namespace: ex.Namespace, Name: name}, gateway); err != nil {
-			if apierrors.IsNotFound(err) && name != operatorv1alpha1.DeploymentNameVirtualGardenKubeAPIServer {
-				continue
-			}
-			return fmt.Errorf("failed to get virtual Garden API gateway: %w", err)
+			return fmt.Errorf("failed to get virtual Garden gateway %s: %w", name, err)
 		}
 
 		namespace, err := a.findIstioNamespace(ctx, gateway.Spec.Selector)
@@ -81,12 +154,12 @@ func (a *actuator) reconcileGarden(ctx context.Context, log logr.Logger, ex *ext
 		}
 		for i, server := range gateway.Spec.Servers {
 			if server == nil || len(server.Hosts) == 0 {
-				return fmt.Errorf("virtual Garden API gateway %s has a server without hosts", name)
+				return fmt.Errorf("virtual Garden gateway %s has a server without hosts", name)
 			}
 			// Each Gateway server represents one SNI filter chain. Matching one
 			// host protects all its aliases without inserting duplicate filters.
 			filterSpec, err := envoyfilters.BuildAPIEnvoyFilterSpecForHelmChart(
-				spec.Rule, server.Hosts, alwaysAllowedCIDRs, gateway.Spec.Selector,
+				gw.rule, server.Hosts, gw.cidrs, gateway.Spec.Selector,
 			)
 			if err != nil {
 				return err
@@ -97,20 +170,20 @@ func (a *actuator) reconcileGarden(ctx context.Context, log logr.Logger, ex *ext
 					Kind:       "EnvoyFilter",
 				},
 				ObjectMeta: metav1.ObjectMeta{
-					Name:      fmt.Sprintf("acl-api-%s-%d", name, i),
+					Name:      fmt.Sprintf("%s-%s-%d", gw.namePrefix, name, i),
 					Namespace: namespace,
 				},
 			}
 			filterSpec.DeepCopyInto(&filter.Spec)
-			serialized, err := json.Marshal(filter)
+			serialized, err := runtime.Encode(kubernetes.SeedSerializer, filter)
 			if err != nil {
 				return err
 			}
-			data[filter.Name+".json"] = serialized
+			data[filter.Name+".yaml"] = serialized
 		}
 	}
 	if len(data) == 0 {
-		return fmt.Errorf("virtual Garden API gateways have no servers")
+		return fmt.Errorf("virtual Garden gateways have no servers")
 	}
 	return managedresources.CreateForSeed(ctx, a.client, ex.Namespace, ResourceNameGarden, false, data)
 }
@@ -199,6 +272,12 @@ func watchGarden(mgr manager.Manager, gardenCluster cluster.Cluster) extensionsc
 		return ctrl.Watch(source.Kind(mgr.GetCache(), &operatorv1alpha1.Garden{},
 			handler.TypedEnqueueRequestsFromMapFunc(mapToGardenExtensions[*operatorv1alpha1.Garden](mgr.GetClient())),
 			gardenNetworkingPredicate(),
+		))
+	}, func(ctrl controller.Controller) error {
+		// Additional Garden Gateways may appear after the first reconciliation.
+		return ctrl.Watch(source.Kind(mgr.GetCache(), &istionetworkv1beta1.Gateway{},
+			handler.TypedEnqueueRequestsFromMapFunc(mapToGardenExtensions[*istionetworkv1beta1.Gateway](mgr.GetClient())),
+			gatewayPredicate(),
 		))
 	})
 	if gardenCluster == nil {
