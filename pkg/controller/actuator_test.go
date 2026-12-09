@@ -49,9 +49,26 @@ var _ = Describe("Garden ACL reconciliation", func() {
 			ObjectMeta: metav1.ObjectMeta{Name: "runtime"},
 			Spec: operatorv1alpha1.GardenSpec{
 				RuntimeCluster: operatorv1alpha1.RuntimeCluster{
+					Ingress: operatorv1alpha1.Ingress{
+						Controller: gardencorev1beta1.IngressController{Kind: "nginx"},
+					},
 					Networking: operatorv1alpha1.RuntimeNetworking{
-						Pods:  []string{"10.1.0.0/16"},
-						Nodes: []string{"172.18.0.0/24"},
+						Pods:     []string{"10.1.0.0/16"},
+						Nodes:    []string{"172.18.0.0/24"},
+						Services: []string{"10.2.0.0/16"},
+					},
+				},
+				VirtualCluster: operatorv1alpha1.VirtualCluster{
+					Gardener:   operatorv1alpha1.Gardener{ClusterIdentity: "test"},
+					Kubernetes: operatorv1alpha1.Kubernetes{Version: "1.30.0"},
+					Maintenance: operatorv1alpha1.Maintenance{
+						TimeWindow: gardencorev1beta1.MaintenanceTimeWindow{
+							Begin: "000000+0000",
+							End:   "010000+0000",
+						},
+					},
+					Networking: operatorv1alpha1.Networking{
+						Services: []string{"10.3.0.0/16"},
 					},
 				},
 			},

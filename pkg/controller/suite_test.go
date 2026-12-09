@@ -21,8 +21,6 @@ import (
 	istionetworkingv1beta1 "istio.io/client-go/pkg/apis/networking/v1beta1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apiextensions-apiserver/pkg/apis/apiextensions"
-	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -58,35 +56,6 @@ var _ = BeforeSuite(func() {
 	testEnv = &envtest.Environment{
 		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "upstream-crds")},
 		ErrorIfCRDPathMissing: true,
-		CRDs: []*apiextensionsv1.CustomResourceDefinition{{
-			ObjectMeta: metav1.ObjectMeta{Name: "gardens.operator.gardener.cloud"},
-			Spec: apiextensionsv1.CustomResourceDefinitionSpec{
-				Group: operatorv1alpha1.SchemeGroupVersion.Group,
-				Names: apiextensionsv1.CustomResourceDefinitionNames{
-					Plural:   "gardens",
-					Singular: "garden",
-					Kind:     "Garden",
-					ListKind: "GardenList",
-				},
-				Scope: apiextensionsv1.ClusterScoped,
-				Versions: []apiextensionsv1.CustomResourceDefinitionVersion{{
-					Name:    operatorv1alpha1.SchemeGroupVersion.Version,
-					Served:  true,
-					Storage: true,
-					Schema: &apiextensionsv1.CustomResourceValidation{
-						OpenAPIV3Schema: &apiextensionsv1.JSONSchemaProps{
-							Type: "object",
-							Properties: map[string]apiextensionsv1.JSONSchemaProps{
-								"spec": {
-									Type:                   "object",
-									XPreserveUnknownFields: ptr.To(true),
-								},
-							},
-						},
-					},
-				}},
-			},
-		}},
 	}
 
 	clientScheme = runtime.NewScheme()
@@ -94,7 +63,6 @@ var _ = BeforeSuite(func() {
 	Expect(extensionsv1alpha1.AddToScheme(clientScheme)).To(Succeed())
 	Expect(operatorv1alpha1.AddToScheme(clientScheme)).To(Succeed())
 	Expect(resourcesv1alpha1.AddToScheme(clientScheme)).To(Succeed())
-	Expect(apiextensions.AddToScheme(clientScheme)).To(Succeed())
 	Expect(istionetworkingv1beta1.AddToScheme(clientScheme)).To(Succeed())
 	Expect(istionetworkingv1alpha3.AddToScheme(clientScheme)).To(Succeed())
 
