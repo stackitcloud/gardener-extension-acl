@@ -46,6 +46,7 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/serializer"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
@@ -87,6 +88,7 @@ var (
 	ErrSpecTooManyCIDRs        = errors.New("number of CIDRs exceeds the maximum allowed")
 	ErrSpecCIDRRefNotInShoot   = errors.New("cidrRef name not found in shoot spec.resources")
 	ErrSpecCIDRRefsUnsupported = errors.New("cidrRefs are not supported for the Garden")
+	ErrSpecGatewayName         = errors.New("gatewayRules must contain valid Garden Gateway names")
 	ErrNoAdvertisedAddresses   = errors.New("advertised addresses are not available, likely because cluster creation has not yet completed")
 )
 
@@ -308,8 +310,28 @@ func (a *actuator) resolveCIDRRefs(ctx context.Context, rule *envoyfilters.ACLRu
 // type and CIDRs are valid. It also checks if the number of CIDRs does not exceed maxAllowedCIDRs.
 // shootResourceNames is used to verify that each cidrRef name exists in the shoot's spec.resources;
 func ValidateExtensionSpec(spec *extensionspec.ExtensionSpec, maxAllowedCIDRs int, shootResourceNames []string) error {
-	rule := spec.Rule
+	if err := validateRule(spec.Rule, maxAllowedCIDRs, shootResourceNames); err != nil {
+		return err
+	}
 
+	for name, gateway := range spec.GatewayRules {
+		if len(validation.IsDNS1123Subdomain(name)) > 0 {
+			return fmt.Errorf("%w: %q", ErrSpecGatewayName, name)
+		}
+		if gateway.Rule != nil {
+			if len(gateway.Rule.CIDRRefs) > 0 {
+				return fmt.Errorf("invalid rule for Gateway %s: %w", name, ErrSpecCIDRRefsUnsupported)
+			}
+			if err := validateRule(gateway.Rule, maxAllowedCIDRs, nil); err != nil {
+				return fmt.Errorf("invalid rule for Gateway %s: %w", name, err)
+			}
+		}
+	}
+
+	return nil
+}
+
+func validateRule(rule *envoyfilters.ACLRule, maxAllowedCIDRs int, shootResourceNames []string) error {
 	if rule == nil {
 		return ErrSpecRule
 	}

@@ -24,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/yaml"
 
 	"github.com/stackitcloud/gardener-extension-acl/pkg/controller/config"
 	"github.com/stackitcloud/gardener-extension-acl/pkg/envoyfilters"
@@ -105,7 +106,7 @@ var _ = Describe("Garden ACL reconciliation", func() {
 		var hosts []string
 		for _, raw := range data {
 			filter := &istionetworkingv1alpha3.EnvoyFilter{}
-			Expect(json.Unmarshal(raw, filter)).To(Succeed())
+			Expect(yaml.Unmarshal(raw, filter)).To(Succeed())
 			Expect(filter.Kind).To(Equal("EnvoyFilter"))
 			Expect(filter.Namespace).To(Equal(istioNamespace))
 			Expect(filter.Spec.WorkloadSelector.Labels).To(Equal(gateway.Spec.Selector))
@@ -205,7 +206,43 @@ var _ = Describe("Garden ACL reconciliation", func() {
 		Expect(k8sClient.Update(ctx, gateway)).To(Succeed())
 		Expect(a.Reconcile(ctx, logger, ext)).To(MatchError(ContainSubstring("no servers")))
 		Expect(k8sClient.Delete(ctx, gateway)).To(Succeed())
-		Expect(a.Reconcile(ctx, logger, ext)).To(MatchError(ContainSubstring("failed to get virtual Garden API gateway")))
+		Expect(a.Reconcile(ctx, logger, ext)).To(MatchError(ContainSubstring("virtual Garden API gateway")))
+	})
+
+	It("protects all Garden Gateways by default", func() {
+		createNewGatewayWithHosts("gardener-dashboard", namespace, gateway.Spec.Selector, []string{"dashboard.example.com"})
+		createNewGatewayWithHosts("gardener-discovery-server", namespace, gateway.Spec.Selector, []string{"discovery.example.com"})
+		createNewGatewayWithHosts("perses-garden", namespace, gateway.Spec.Selector, []string{"perses.example.com"})
+
+		Expect(a.Reconcile(ctx, logger, ext)).To(Succeed())
+		Expect(readResources()).To(HaveLen(4))
+		Expect(readResources()).To(HaveKey("acl-api-virtual-garden-kube-apiserver-0.yaml"))
+		Expect(readResources()).To(HaveKey("acl-gateway-gardener-dashboard-0.yaml"))
+		Expect(readResources()).To(HaveKey("acl-gateway-gardener-discovery-server-0.yaml"))
+		Expect(readResources()).To(HaveKey("acl-gateway-perses-garden-0.yaml"))
+	})
+
+	It("uses the default rule for all Garden Gateways and applies configured overrides", func() {
+		createNewGatewayWithHosts("gardener-dashboard", namespace, gateway.Spec.Selector, []string{"dashboard.example.com"})
+		createNewGatewayWithHosts("perses-garden", namespace, gateway.Spec.Selector, []string{"perses.example.com"})
+		ext.Spec.ProviderConfig.Raw = []byte(`{"rule":{"action":"ALLOW","type":"remote_ip","cidrs":["192.0.2.0/24"]},` +
+			`"gatewayRules":{"gardener-dashboard":{"rule":{"action":"ALLOW","type":"remote_ip","cidrs":["203.0.113.0/24","198.51.100.0/24"]}},` +
+			`"perses-garden":{}}}`)
+
+		Expect(a.Reconcile(ctx, logger, ext)).To(Succeed())
+		data := readResources()
+		Expect(data).To(HaveLen(3))
+		Expect(string(data["acl-gateway-gardener-dashboard-0.yaml"])).To(And(
+			ContainSubstring("203.0.113.0"),
+			ContainSubstring("198.51.100.0"),
+			Not(ContainSubstring("192.0.2.0")),
+		))
+		Expect(string(data["acl-gateway-perses-garden-0.yaml"])).To(ContainSubstring("192.0.2.0"))
+		Expect(string(data["acl-api-virtual-garden-kube-apiserver-0.yaml"])).To(And(ContainSubstring("192.0.2.0"), Not(ContainSubstring("203.0.113.0"))))
+
+		ext.Spec.ProviderConfig.Raw = []byte(`{"rule":{"action":"ALLOW","type":"remote_ip","cidrs":["192.0.2.0/24"]},` +
+			`"gatewayRules":{"prometheus-garden":{"rule":{"action":"DENY","type":"remote_ip","cidrs":["192.0.2.0/24"]}}}}`)
+		Expect(a.Reconcile(ctx, logger, ext)).To(MatchError(ContainSubstring("prometheus-garden")))
 	})
 
 	It("restores and deletes Garden resources without deleting Shoot resources", func() {
@@ -671,6 +708,28 @@ var _ = Describe("actuator unit test", func() {
 
 				Expect(ValidateExtensionSpec(extSpec, maxallowedCIDRs, nil)).To(Succeed())
 			})
+		})
+
+		It("validates optional rules and names for Garden Gateway overrides", func() {
+			extSpec := &extensionspec.ExtensionSpec{}
+			addRuleToSpec(extSpec, "ALLOW", "remote_ip", []string{"192.0.2.0/24"})
+			extSpec.GatewayRules = map[string]extensionspec.GatewaySpec{
+				"gardener-dashboard": {},
+				"perses-garden": {
+					Rule: &envoyfilters.ACLRule{
+						Action: "DENY", Type: "remote_ip", Cidrs: []string{"198.51.100.0/24"},
+					},
+				},
+			}
+			Expect(ValidateExtensionSpec(extSpec, maxallowedCIDRs, nil)).To(Succeed())
+
+			extSpec.GatewayRules = map[string]extensionspec.GatewaySpec{"invalid/name": {}}
+			Expect(ValidateExtensionSpec(extSpec, maxallowedCIDRs, nil)).To(MatchError(ErrSpecGatewayName))
+
+			extSpec.GatewayRules = map[string]extensionspec.GatewaySpec{
+				"perses-garden": {Rule: &envoyfilters.ACLRule{Action: "INVALID"}},
+			}
+			Expect(ValidateExtensionSpec(extSpec, maxallowedCIDRs, nil)).To(MatchError(ContainSubstring(ErrSpecAction.Error())))
 		})
 
 		When("there is an extension resource without rules", func() {
