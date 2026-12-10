@@ -60,7 +60,11 @@ func (s *shootValidator) validateShoot(_ context.Context, shoot *core.Shoot) err
 		return nil
 	}
 
-	if err := controller.ValidateExtensionSpec(extensionSpec, DefaultAddOptions.MaxAllowedCIDRs); err != nil {
+	shootResourceNames := make([]string, len(shoot.Spec.Resources))
+	for i, r := range shoot.Spec.Resources {
+		shootResourceNames[i] = r.Name
+	}
+	if err := controller.ValidateExtensionSpec(extensionSpec, DefaultAddOptions.MaxAllowedCIDRs, shootResourceNames); err != nil {
 		// field error for too many CIDRs
 		if errors.Is(err, controller.ErrSpecTooManyCIDRs) {
 			return field.TooMany(fldPath.Child("rule", "cidrs"), len(extensionSpec.Rule.Cidrs), DefaultAddOptions.MaxAllowedCIDRs)

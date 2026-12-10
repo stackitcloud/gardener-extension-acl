@@ -81,10 +81,21 @@ var _ = Describe("Shoot validator", func() {
 				})))
 			})
 
-			It("should return err if number of specified cidrs in acl extension is zero", func() {
+			It("should return err if number of specified cidrs in acl extension is zero and no cidrRefs given", func() {
 				shoot.Spec.Extensions[0].ProviderConfig = &runtime.RawExtension{Raw: []byte(`{"rule":{"action":"ALLOW","cidrs":[],"type":"remote_ip"}}`)}
 				err := shootValidator.Validate(ctx, shoot, nil)
-				Expect(err).To(Equal(controller.ErrSpecCIDR))
+				Expect(err).To(Equal(controller.ErrSpecCIDROrRef))
+			})
+
+			It("should succeed if no inline cidrs but cidrRefs is provided", func() {
+				shoot.Spec.Extensions[0].ProviderConfig = &runtime.RawExtension{Raw: []byte(`{"rule":{"action":"ALLOW","cidrs":[],"cidrRefs":[{"name":"my-cidrs"}],"type":"remote_ip"}}`)}
+				shoot.Spec.Resources = []core.NamedResourceReference{{Name: "my-cidrs"}}
+				Expect(shootValidator.Validate(ctx, shoot, nil)).To(Succeed())
+			})
+
+			It("should return err if cidrRef name is not in shoot spec.resources", func() {
+				shoot.Spec.Extensions[0].ProviderConfig = &runtime.RawExtension{Raw: []byte(`{"rule":{"action":"ALLOW","cidrs":[],"cidrRefs":[{"name":"nonexistent"}],"type":"remote_ip"}}`)}
+				Expect(shootValidator.Validate(ctx, shoot, nil)).To(MatchError(ContainSubstring("nonexistent")))
 			})
 
 			It("should return err if invalid action is specified in acl extension", func() {
@@ -126,11 +137,24 @@ var _ = Describe("Shoot validator", func() {
 				Expect(shootValidator.Validate(ctx, newShoot, shoot)).To(Succeed())
 			})
 
-			It("should return err if number of specified cidrs in acl extension is zero", func() {
+			It("should return err if number of specified cidrs in acl extension is zero and no cidrRefs given", func() {
 				newShoot := shoot
 				newShoot.Spec.Extensions[0].ProviderConfig = &runtime.RawExtension{Raw: []byte(`{"rule":{"action":"ALLOW","cidrs":[],"type":"remote_ip"}}`)}
 				err := shootValidator.Validate(ctx, newShoot, shoot)
-				Expect(err).To(Equal(controller.ErrSpecCIDR))
+				Expect(err).To(Equal(controller.ErrSpecCIDROrRef))
+			})
+
+			It("should succeed if no inline cidrs but cidrRefs is provided", func() {
+				newShoot := shoot
+				newShoot.Spec.Extensions[0].ProviderConfig = &runtime.RawExtension{Raw: []byte(`{"rule":{"action":"ALLOW","cidrs":[],"cidrRefs":[{"name":"my-cidrs"}],"type":"remote_ip"}}`)}
+				newShoot.Spec.Resources = []core.NamedResourceReference{{Name: "my-cidrs"}}
+				Expect(shootValidator.Validate(ctx, newShoot, shoot)).To(Succeed())
+			})
+
+			It("should return err if cidrRef name is not in shoot spec.resources", func() {
+				newShoot := shoot
+				newShoot.Spec.Extensions[0].ProviderConfig = &runtime.RawExtension{Raw: []byte(`{"rule":{"action":"ALLOW","cidrs":[],"cidrRefs":[{"name":"nonexistent"}],"type":"remote_ip"}}`)}
+				Expect(shootValidator.Validate(ctx, newShoot, shoot)).To(MatchError(ContainSubstring("nonexistent")))
 			})
 
 			It("should return err if invalid action is specified in acl extension", func() {
