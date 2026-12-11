@@ -6,6 +6,7 @@ metadata:
   labels:
 {{ include "labels" . | indent 4 }}
 rules:
+{{- if not (eq (include "runtimeCluster" .) "true") }}
 - apiGroups:
   - ""
   resources:
@@ -27,6 +28,15 @@ rules:
   resources:
   - clusters
   - infrastructures
+  verbs:
+  - get
+  - list
+  - watch
+{{- end }}
+- apiGroups:
+  - operator.gardener.cloud
+  resources:
+  - gardens
   verbs:
   - get
   - list
@@ -62,6 +72,7 @@ rules:
   - get
   - list
   - watch
+{{- if not (eq (include "runtimeCluster" .) "true") }}
 - apiGroups:
   - ""
   resources:
@@ -75,6 +86,7 @@ rules:
   - update
   - patch
   - delete
+{{- end }}
 - apiGroups:
   - apps
   resources:
@@ -83,6 +95,7 @@ rules:
   - get
   - list
   - watch
+{{- if not (eq (include "runtimeCluster" .) "true") }}
 - apiGroups:
   - coordination.k8s.io
   resources:
@@ -100,6 +113,8 @@ rules:
   - get
   - watch
 # TODO: remove once all seeds have been migrated past the webhook removal (#120)
+{{- end }}
+{{- if not (eq (include "runtimeCluster" .) "true") }}
 - apiGroups:
   - admissionregistration.k8s.io
   resources:
@@ -108,6 +123,7 @@ rules:
   - acl
   verbs:
   - delete
+{{- end }}
 - apiGroups:
   - networking.istio.io
   resources:
@@ -116,6 +132,7 @@ rules:
   - get
   - list
   - watch
+{{- if not (eq (include "runtimeCluster" .) "true") }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -133,6 +150,7 @@ rules:
   - shoot-info
   verbs:
   - get
+{{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -148,6 +166,7 @@ subjects:
 - kind: ServiceAccount
   name: {{ include "name" . }}
   namespace: {{ .Release.Namespace }}
+{{- if not (eq (include "runtimeCluster" .) "true") }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -164,3 +183,107 @@ subjects:
 - kind: ServiceAccount
   name: {{ include "name" . }}
   namespace: {{ .Release.Namespace }}
+{{- end }}
+{{- if eq (include "runtimeCluster" .) "true" }}
+---
+# ManagedResources and their Secrets of Garden-class Extensions live in the garden namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "name" . }}
+  namespace: garden
+  labels:
+{{ include "labels" . | indent 4 }}
+rules:
+# ConfigMaps referenced by the Garden (spec.resources) contain CIDR lists.
+- apiGroups:
+  - ""
+  resources:
+  - configmaps
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - ""
+  resources:
+  - secrets
+  verbs:
+  - get
+  - list
+  - create
+  - update
+  - patch
+  - delete
+- apiGroups:
+  - ""
+  resources:
+  - events
+  verbs:
+  - create
+  - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "name" . }}
+  namespace: garden
+  labels:
+{{ include "labels" . | indent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "name" . }}
+subjects:
+- kind: ServiceAccount
+  name: {{ include "name" . }}
+  namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "name" . }}-leader-election
+  namespace: {{ .Release.Namespace }}
+  labels:
+{{ include "labels" . | indent 4 }}
+rules:
+- apiGroups:
+  - coordination.k8s.io
+  resources:
+  - leases
+  verbs:
+  - create
+- apiGroups:
+  - coordination.k8s.io
+  resources:
+  - leases
+  resourceNames:
+  - {{ include "name" . }}-leader-election
+  verbs:
+  - update
+  - get
+  - watch
+- apiGroups:
+  - ""
+  resources:
+  - events
+  verbs:
+  - create
+  - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "name" . }}-leader-election
+  namespace: {{ .Release.Namespace }}
+  labels:
+{{ include "labels" . | indent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "name" . }}-leader-election
+subjects:
+- kind: ServiceAccount
+  name: {{ include "name" . }}
+  namespace: {{ .Release.Namespace }}
+{{- end }}

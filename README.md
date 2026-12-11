@@ -94,6 +94,196 @@ Set your `KUBECONFIG` variable to the Garden cluster.
 kubectl apply -f deploy/extension/base/controller-registration.yaml
 ```
 
+### Gardener operator and runtime clusters
+
+Alternatively, apply the operator [Extension resource](./example/extension.yaml)
+to the **runtime cluster**. Set its chart and image references to a published
+version containing runtime-cluster support.
+
+The operator must support `spec.deployment.extension.injectGardenKubeconfigInRuntimeCluster`
+(introduced by [gardener/gardener#16002](https://github.com/gardener/gardener/pull/16002)).
+The example enables this option so that the operator injects the virtual Garden
+kubeconfig, CA data, and renewable token into the runtime controller.
+
+The resource advertises compatibility with both `shoot` and `garden`.
+The operator deploys the controller into the runtime cluster when the extension
+is enabled for the Garden. It automatically injects the Helm values selecting
+Garden-class reconciliation and the runtime priority class. Seed deployments
+continue to reconcile Shoot-class extensions.
+Runtime controller resources use the name `gardener-extension-acl-runtime` to
+avoid cluster-scoped RBAC collisions when the runtime cluster is also a Seed.
+
+Configure the ACL in the operator `Garden` resource:
+
+```yaml
+spec:
+  extensions:
+    - type: acl
+      providerConfig:
+        rule:
+          action: ALLOW
+          type: remote_ip
+          cidrs:
+            - "203.0.113.0/24" # Replace with your trusted client networks.
+```
+
+The runtime controller protects **all Istio Gateways in the Garden namespace**
+with `rule`, including the virtual Garden Kubernetes API server, the dashboard,
+discovery server, and observability endpoints. This also covers Gateways created
+after the extension starts reconciling. The API Gateway is required; the
+wildcard-certificate API Gateway is protected when present.
+
+Use `gatewayRules`, a list of entries each naming a Gateway, to override the
+common rule for that Gateway. For example, to allow a different client range to
+the dashboard while other Gateways continue to use `rule`:
+
+```yaml
+      providerConfig:
+        rule:
+          action: ALLOW
+          type: remote_ip
+          cidrs: ["203.0.113.0/24"]
+        gatewayRules:
+          - name: gardener-dashboard
+            rule:
+              action: ALLOW
+              type: remote_ip
+              cidrs: ["198.51.100.0/24"]
+```
+
+Each override replaces `rule` completely and must contain a `rule`. Gateway
+names must be unique. A named Gateway does not have to exist yet, so the
+desired state can be applied in one step together with the `Garden`: its rule
+takes effect once gardener-operator or another component creates the Gateway.
+Check the controller logs for names that never match, as a misspelled name
+leaves that Gateway on the common `rule`.
+`gatewayRules` is only available in the Garden's `providerConfig`; Shoots reject
+it, as they only support the single `rule`. Unknown fields in the Garden's
+`providerConfig` are rejected.
+
+Runtime Pod/Node CIDRs and `additionalAllowedCidrs` are added to every `ALLOW` rule, while ManagedSeed egress CIDRs are added only to
+the API Gateway's `ALLOW` rule. `gatewayRules` require a common `rule` (or a
+`defaultRule`); without one, reconciliation fails.
+
+### CIDR lists from ConfigMaps
+
+Like for Shoots, `rule` and the rules in `gatewayRules` accept `cidrRefs` to source
+CIDRs from ConfigMaps. The name of a `cidrRef` must be declared in the `Garden`'s
+`spec.resources`, which refers to a ConfigMap in the `garden` namespace of the
+runtime cluster. Unlike for Shoots, there is no `ref-` copy of the ConfigMap.
+
+```yaml
+spec:
+  resources:
+    - name: office-cidrs
+      resourceRef:
+        apiVersion: v1
+        kind: ConfigMap
+        name: acl-office-cidrs   # ConfigMap in the garden namespace of the runtime cluster
+  extensions:
+    - type: acl
+      providerConfig:
+        rule:
+          action: ALLOW
+          type: remote_ip
+          cidrRefs:
+            - name: office-cidrs
+```
+
+The ConfigMap needs a `data.cidrs` key with a YAML list of CIDRs, which is merged
+with the inline `cidrs` and normalized. Changes to the ConfigMap and to
+`spec.resources` trigger a new reconciliation. Only ConfigMaps are supported.
+
+If a referenced name is not declared or its ConfigMap cannot be read, the
+reconciliation fails and the ACLs applied before stay in place, instead of
+applying a partial allow- or deny-list.
+
+There is one exception so that a `Garden` can be created together with its
+ConfigMaps, as the `Garden`'s reconciliation waits for this extension: while no
+ACLs have been applied yet, ConfigMaps that do not exist yet are ignored and the
+rules are applied with their inline `cidrs` only. This only works if every rule
+has inline `cidrs`; otherwise the reconciliation fails. The ConfigMaps are added
+as soon as they are created. Check the controller logs for the fallback, as
+clients that are only listed in a ConfigMap are denied (`ALLOW`) or allowed
+(`DENY`) until then.
+
+This does not configure Shoot VPN, HTTP proxy or ingress filters in the runtime
+cluster or protect the runtime cluster's own API. Ensure the common rule or a
+Gateway-specific override allows required monitoring, health-check, and
+discovery clients.
+
+Runtime deployment values are configured separately from seed values:
+
+```yaml
+# In the operator Extension resource:
+spec:
+  deployment:
+    extension:
+      injectGardenKubeconfigInRuntimeCluster: true
+      runtimeClusterValues:
+        additionalAllowedCidrs:
+          - "198.51.100.0/24" # Replace with required infrastructure/client egress networks.
+        # Optional fallback for Gardens without a providerConfig rule:
+        defaultRule:
+          action: ALLOW
+          type: remote_ip
+          cidrs:
+            - "203.0.113.0/24"
+```
+
+`spec.deployment.extension.values` still configures the controllers on seeds.
+It is **not** inherited by `runtimeClusterValues`; configure runtime image
+overrides and defaults there explicitly. A rule in the `Garden` resource takes
+precedence over `defaultRule`. If neither a `rule` nor a `defaultRule` is
+configured (and no `gatewayRules` are set), the extension does not protect any
+Gateways: reconciliation succeeds, and ACLs applied by an earlier configuration
+are removed.
+
+To enable the extension using only the operator `Extension` resource, also add
+`garden` to the ACL resource entry's `autoEnable` list and configure
+`runtimeClusterValues.defaultRule` instead of adding a rule to the `Garden`.
+
+Before enabling an ACL, allow the egress networks of all required Garden API
+clients, including gardenlets and external monitoring, to avoid locking them
+out. Garden reconciliation automatically includes the runtime cluster's Pod
+and Node CIDRs in `ALLOW` rules, so in-cluster clients can continue reaching
+the API. Use `additionalAllowedCidrs` for other required egress networks.
+
+For Garden `ALLOW` rules, the runtime controller also discovers egress CIDRs
+reported for ManagedSeeds through their associated Shoot status and includes
+them in the allow-list. It watches ManagedSeeds and Shoots in the `garden`
+namespace of the **virtual Garden cluster** through the kubeconfig injected by
+gardener-operator (`GARDEN_KUBECONFIG`, enabled by
+`spec.deployment.extension.injectGardenKubeconfigInRuntimeCluster`). The
+operator manages the projected kubeconfig and renews its token.
+
+The required read-only Role and RoleBinding in the virtual Garden's `garden`
+namespace are deployed by the runtime controller itself as a `ManagedResource`
+(`acl-garden-virtual`) that gardener-resource-manager applies to the virtual
+Garden; the admission component is not required. They are bound to the
+ServiceAccount of the injected kubeconfig, currently `kube-system/extension`.
+
+The operator only injects the kubeconfig once the virtual Garden is available. To
+avoid a deadlock, the controller does not fail if the kubeconfig has not been
+injected yet or the virtual Garden cache cannot sync, for example because the RBAC
+has not been applied yet. It then reconciles without ManagedSeed egress CIDRs and
+logs this. As soon as the cache has synced, the ManagedSeed and Shoot watches
+trigger a reconciliation that adds them. When first enabling an `ALLOW` rule,
+gardenlets of ManagedSeeds might therefore be denied access to the virtual Garden
+for a short time; add their egress networks to `additionalAllowedCidrs` if this
+is not acceptable.
+
+The operator deploys the runtime controller in `runtime-extension-acl`, separate
+from the virtual Garden API Service in `garden`. The controller's pod template
+therefore includes the cross-namespace
+`networking.resources.gardener.cloud/to-garden-virtual-garden-kube-apiserver-tcp-443=allowed`
+label for Gardener's NetworkPolicies.
+
+ManagedSeed Shoots whose infrastructure provider does not
+report stable `status.networking.egressCIDRs` cannot be discovered this way;
+add those networks, and egress networks for unmanaged Seeds, to
+`runtimeClusterValues.additionalAllowedCidrs`.
+
 ## Background, Functionality & Limitations
 
 Gardener introduced *Shoot API Server SNI* with [GEP08](https://github.com/gardener/gardener/blob/master/docs/proposals/08-shoot-apiserver-via-sni.md).

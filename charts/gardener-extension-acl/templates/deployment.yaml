@@ -22,9 +22,16 @@ spec:
       labels:
         networking.gardener.cloud/to-dns: allowed
         networking.gardener.cloud/to-runtime-apiserver: allowed
+        {{- if eq (include "runtimeCluster" .) "true" }}
+        networking.resources.gardener.cloud/to-{{ if ne .Release.Namespace "garden" }}garden-{{ end }}virtual-garden-kube-apiserver-tcp-443: allowed
+        {{- end }}
 {{ include "labels" . | indent 8 }}
     spec:
+      {{- if eq (include "runtimeCluster" .) "true" }}
+      priorityClassName: {{ .Values.gardener.runtimeCluster.priorityClassName }}
+      {{- else }}
       priorityClassName: gardener-system-900
+      {{- end }}
       serviceAccountName: {{ include "name" . }}
       containers:
       - name: {{ include "name" . }}
@@ -37,6 +44,9 @@ spec:
         - --ignore-operation-annotation={{ .Values.controllers.ignoreOperationAnnotation }}
         - --leader-election-id={{ include "name" . }}-leader-election
         - --chart-path=/charts
+        {{- if eq (include "runtimeCluster" .) "true" }}
+        - --extension-classes=garden
+        {{- end }}
         {{- if .Values.additionalAllowedCidrs }}
         - --additional-allowed-cidrs={{ .Values.additionalAllowedCidrs | join "," }}
         {{- end }}

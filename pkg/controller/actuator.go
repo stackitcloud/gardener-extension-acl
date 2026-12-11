@@ -28,7 +28,6 @@ import (
 	"github.com/gardener/gardener/extensions/pkg/controller"
 	"github.com/gardener/gardener/extensions/pkg/controller/extension"
 	v1beta1helper "github.com/gardener/gardener/pkg/api/core/v1beta1/helper"
-	gardencorev1beta1 "github.com/gardener/gardener/pkg/apis/core/v1beta1"
 	v1beta1constants "github.com/gardener/gardener/pkg/apis/core/v1beta1/constants"
 	extensionsv1alpha1 "github.com/gardener/gardener/pkg/apis/extensions/v1alpha1"
 	"github.com/gardener/gardener/pkg/chartrenderer"
@@ -39,18 +38,18 @@ import (
 	"github.com/pkg/errors"
 	istionetworkv1beta1 "istio.io/client-go/pkg/apis/networking/v1beta1"
 	appsv1 "k8s.io/api/apps/v1"
-	autoscalingv1 "k8s.io/api/autoscaling/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/serializer"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
+	"sigs.k8s.io/controller-runtime/pkg/cluster"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
-	k8syaml "sigs.k8s.io/yaml"
 
 	"github.com/stackitcloud/gardener-extension-acl/charts"
 	"github.com/stackitcloud/gardener-extension-acl/pkg/controller/config"
@@ -85,6 +84,8 @@ var (
 	ErrSpecCIDROrRef         = errors.New("at least one CIDR or one cidrRef must be provided")
 	ErrSpecTooManyCIDRs      = errors.New("number of CIDRs exceeds the maximum allowed")
 	ErrSpecCIDRRefNotInShoot = errors.New("cidrRef name not found in shoot spec.resources")
+	ErrSpecGatewayName       = errors.New("gatewayRules must contain valid Garden Gateway names")
+	ErrSpecGatewayDuplicate  = errors.New("gatewayRules must not contain a Gateway name more than once")
 	ErrNoAdvertisedAddresses = errors.New("advertised addresses are not available, likely because cluster creation has not yet completed")
 )
 
@@ -94,17 +95,25 @@ type ExtensionState struct {
 }
 
 // NewActuator returns an actuator responsible for Extension resources.
-func NewActuator(mgr manager.Manager, cfg config.Config) extension.Actuator {
-	return &actuator{
+// gardenCluster is the optional virtual Garden cluster used for Garden-class Extensions.
+func NewActuator(mgr manager.Manager, cfg config.Config, gardenCluster cluster.Cluster) extension.Actuator {
+	a := &actuator{
 		extensionConfig: cfg,
 		client:          mgr.GetClient(),
 		config:          mgr.GetConfig(),
 		decoder:         serializer.NewCodecFactory(mgr.GetScheme(), serializer.EnableStrict).UniversalDecoder(),
 	}
+	if gardenCluster != nil {
+		a.gardenReader = gardenCluster.GetClient()
+		a.gardenSynced = informersSynced(gardenCluster.GetCache())
+	}
+	return a
 }
 
 type actuator struct {
 	client          client.Client
+	gardenReader    client.Reader
+	gardenSynced    func(context.Context) bool
 	config          *rest.Config
 	decoder         runtime.Decoder
 	extensionConfig config.Config
@@ -114,6 +123,10 @@ type actuator struct {
 //
 //nolint:gocyclo // this is the main reconcile loop
 func (a *actuator) Reconcile(ctx context.Context, log logr.Logger, ex *extensionsv1alpha1.Extension) error {
+	if ex.Spec.Class != nil && *ex.Spec.Class == extensionsv1alpha1.ExtensionClassGarden {
+		return a.reconcileGarden(ctx, log, ex)
+	}
+
 	cluster, err := helper.GetClusterForExtension(ctx, a.client, ex)
 	if err != nil {
 		return err
@@ -134,7 +147,9 @@ func (a *actuator) Reconcile(ctx context.Context, log logr.Logger, ex *extension
 	applyDefaultRule(extSpec, a.extensionConfig.DefaultRule)
 
 	if extSpec.Rule != nil {
-		if err := a.resolveCIDRRefs(ctx, extSpec.Rule, ex.GetNamespace(), cluster.Shoot.Spec.Resources); err != nil {
+		if err := resolveCIDRRefs(ctx, extSpec.Rule, shootCIDRRefSource{
+			client: a.client, namespace: ex.GetNamespace(), resources: cluster.Shoot.Spec.Resources,
+		}); err != nil {
 			return err
 		}
 	}
@@ -225,6 +240,8 @@ func (a *actuator) Reconcile(ctx context.Context, log logr.Logger, ex *extension
 	return a.updateStatus(ctx, ex, extState)
 }
 
+// extensionSpec parses the Extension's providerConfig, applies the default rule
+// and validates the result.
 // applyDefaultRule sets the given default rule on the ExtensionSpec if the spec
 // does not define a rule of its own. A rule from the spec (i.e. from the Shoot's
 // providerConfig) always takes precedence; the default is only used as a
@@ -235,49 +252,38 @@ func applyDefaultRule(spec *extensionspec.ExtensionSpec, defaultRule *envoyfilte
 	}
 }
 
-// resolveCIDRRefs fetches each ConfigMap referenced by rule.CIDRRefs, parses
-// the YAML list stored in data["cidrs"], appends the results to rule.Cidrs, and
-// then normalizes the merged list (removes invalids, deduplicates, collapses
-// subnets). namespace is the shoot control-plane namespace. shootResources maps
-// logical resource reference names to actual CrossVersionObjectReferences.
-func (a *actuator) resolveCIDRRefs(ctx context.Context, rule *envoyfilters.ACLRule, namespace string, shootResources []gardencorev1beta1.NamedResourceReference) error {
-	for _, ref := range rule.CIDRRefs {
-		var cvRef *autoscalingv1.CrossVersionObjectReference
-		for _, r := range shootResources {
-			if r.Name == ref.Name {
-				cvRef = &r.ResourceRef
-				break
-			}
-		}
-		if cvRef == nil {
-			return fmt.Errorf("cidrRef %q not found in shoot spec.resources", ref.Name)
-		}
-		cm := &corev1.ConfigMap{}
-		if err := controller.GetObjectByReference(ctx, a.client, cvRef, namespace, cm); err != nil {
-			return fmt.Errorf("failed to get resource reference %q: %w", ref.Name, err)
-		}
-		raw, ok := cm.Data["cidrs"]
-		if !ok {
-			continue
-		}
-		var cidrs []string
-		if err := k8syaml.Unmarshal([]byte(raw), &cidrs); err != nil {
-			return fmt.Errorf("failed to parse cidrs from ConfigMap %s/%s: %w", cm.Namespace, cm.Name, err)
-		}
-		rule.Cidrs = append(rule.Cidrs, cidrs...)
-	}
-	if len(rule.CIDRRefs) > 0 {
-		rule.Cidrs = helper.NormalizeCIDRs(rule.Cidrs)
-	}
-	return nil
-}
-
 // ValidateExtensionSpec checks if the ExtensionSpec exists, and if its action,
 // type and CIDRs are valid. It also checks if the number of CIDRs does not exceed maxAllowedCIDRs.
 // shootResourceNames is used to verify that each cidrRef name exists in the shoot's spec.resources;
 func ValidateExtensionSpec(spec *extensionspec.ExtensionSpec, maxAllowedCIDRs int, shootResourceNames []string) error {
-	rule := spec.Rule
+	return validateRule(spec.Rule, maxAllowedCIDRs, shootResourceNames)
+}
 
+// ValidateGardenExtensionSpec checks the common rule of the GardenExtensionSpec and the rules and names of its
+// Gateway rules. As the common rule applies to every Gateway without a Gateway rule, it is mandatory.
+// cidrRefs must have been resolved into Cidrs before.
+func ValidateGardenExtensionSpec(spec *extensionspec.GardenExtensionSpec, maxAllowedCIDRs int) error {
+	if err := validateRule(spec.Rule, maxAllowedCIDRs, nil); err != nil {
+		return err
+	}
+
+	seen := make(map[string]struct{}, len(spec.GatewayRules))
+	for i, gateway := range spec.GatewayRules {
+		if len(validation.IsDNS1123Subdomain(gateway.Name)) > 0 {
+			return fmt.Errorf("%w: gatewayRules[%d] has invalid name %q", ErrSpecGatewayName, i, gateway.Name)
+		}
+		if _, ok := seen[gateway.Name]; ok {
+			return fmt.Errorf("%w: %q", ErrSpecGatewayDuplicate, gateway.Name)
+		}
+		seen[gateway.Name] = struct{}{}
+		if err := validateRule(gateway.Rule, maxAllowedCIDRs, nil); err != nil {
+			return fmt.Errorf("invalid rule for Gateway %s: %w", gateway.Name, err)
+		}
+	}
+	return nil
+}
+
+func validateRule(rule *envoyfilters.ACLRule, maxAllowedCIDRs int, shootResourceNames []string) error {
 	if rule == nil {
 		return ErrSpecRule
 	}
@@ -332,7 +338,10 @@ func (a *actuator) Delete(ctx context.Context, log logr.Logger, ex *extensionsv1
 	namespace := ex.GetNamespace()
 	log.Info("Component is being deleted", "component", "", "namespace", namespace)
 
-	return a.deleteSeedResources(ctx, log, namespace)
+	if ex.Spec.Class != nil && *ex.Spec.Class == extensionsv1alpha1.ExtensionClassGarden {
+		return a.deleteGardenResources(ctx, log, namespace)
+	}
+	return a.deleteResources(ctx, log, namespace, ResourceNameSeed)
 }
 
 // ForceDelete implements Network.Actuator.
@@ -445,16 +454,16 @@ func (a *actuator) createSeedResources(
 	return a.createManagedResource(ctx, namespace, ResourceNameSeed, "seed", renderer, ChartNameSeed, namespace, cfg, nil, charts.Seed)
 }
 
-func (a *actuator) deleteSeedResources(ctx context.Context, log logr.Logger, namespace string) error {
-	log.Info("Deleting managed resource for seed", "namespace", namespace)
+func (a *actuator) deleteResources(ctx context.Context, log logr.Logger, namespace, name string) error {
+	log.Info("Deleting managed resource", "namespace", namespace, "name", name)
 
-	if err := managedresources.Delete(ctx, a.client, namespace, ResourceNameSeed, false); err != nil {
+	if err := managedresources.Delete(ctx, a.client, namespace, name, false); err != nil {
 		return err
 	}
 
 	timeoutCtx, cancel := context.WithTimeout(ctx, deletionTimeout)
 	defer cancel()
-	return managedresources.WaitUntilDeleted(timeoutCtx, a.client, namespace, ResourceNameSeed)
+	return managedresources.WaitUntilDeleted(timeoutCtx, a.client, namespace, name)
 }
 
 func (a *actuator) createManagedResource(
@@ -541,18 +550,23 @@ func (a *actuator) findIstioNamespaceForExtension(
 		return "", nil, err
 	}
 
-	labelsSelector := client.MatchingLabels(gw.Spec.Selector)
+	istioNamespace, err = a.findIstioNamespace(ctx, gw.Spec.Selector)
+	return istioNamespace, gw.Spec.Selector, err
+}
 
+func (a *actuator) findIstioNamespace(ctx context.Context, selector map[string]string) (string, error) {
+	if len(selector) == 0 {
+		return "", errors.New("Istio gateway has no workload selector")
+	}
 	deployments := appsv1.DeploymentList{}
-	err = a.client.List(ctx, &deployments, labelsSelector)
-	if err != nil {
-		return "", nil, err
+	if err := a.client.List(ctx, &deployments, client.MatchingLabels(selector)); err != nil {
+		return "", err
 	}
 	if len(deployments.Items) != 1 {
-		return "", nil, fmt.Errorf("no istio namespace could be selected, because the number of deployments found is %d", len(deployments.Items))
+		return "", fmt.Errorf("no istio namespace could be selected, because the number of deployments found is %d", len(deployments.Items))
 	}
 
-	return deployments.Items[0].Namespace, gw.Spec.Selector, nil
+	return deployments.Items[0].Namespace, nil
 }
 
 // ingressGroup holds the hosts and the istio workload selector+namespace for

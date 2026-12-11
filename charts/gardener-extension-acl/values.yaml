@@ -50,3 +50,8 @@ defaultRule: {}
 
 gardener:
   version: ""
+  clusterTypes:
+    gardenRuntimeCluster: false
+  runtimeCluster:
+    enabled: false
+    priorityClassName: gardener-garden-system-200

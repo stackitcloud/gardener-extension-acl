@@ -10,6 +10,7 @@ import (
 	gardencorev1beta1 "github.com/gardener/gardener/pkg/apis/core/v1beta1"
 	gardenercorev1beta1constants "github.com/gardener/gardener/pkg/apis/core/v1beta1/constants"
 	extensionsv1alpha1 "github.com/gardener/gardener/pkg/apis/extensions/v1alpha1"
+	operatorv1alpha1 "github.com/gardener/gardener/pkg/apis/operator/v1alpha1"
 	resourcesv1alpha1 "github.com/gardener/gardener/pkg/apis/resources/v1alpha1"
 	"github.com/go-logr/logr"
 	"github.com/go-logr/logr/testr"
@@ -20,7 +21,6 @@ import (
 	istionetworkingv1beta1 "istio.io/client-go/pkg/apis/networking/v1beta1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apiextensions-apiserver/pkg/apis/apiextensions"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -61,8 +61,8 @@ var _ = BeforeSuite(func() {
 	clientScheme = runtime.NewScheme()
 	Expect(clientgoscheme.AddToScheme(clientScheme)).To(Succeed())
 	Expect(extensionsv1alpha1.AddToScheme(clientScheme)).To(Succeed())
+	Expect(operatorv1alpha1.AddToScheme(clientScheme)).To(Succeed())
 	Expect(resourcesv1alpha1.AddToScheme(clientScheme)).To(Succeed())
-	Expect(apiextensions.AddToScheme(clientScheme)).To(Succeed())
 	Expect(istionetworkingv1beta1.AddToScheme(clientScheme)).To(Succeed())
 	Expect(istionetworkingv1alpha3.AddToScheme(clientScheme)).To(Succeed())
 
