@@ -154,8 +154,8 @@ dashboard while other Gateways continue to use `rule`:
 Each override replaces `rule` completely. Its Gateway must exist or
 reconciliation fails. Runtime Pod/Node CIDRs and `additionalAllowedCidrs` are
 added to every `ALLOW` rule, while ManagedSeed egress CIDRs are added only to
-the API Gateway's `ALLOW` rule. `rule` remains mandatory unless a `defaultRule`
-is configured.
+the API Gateway's `ALLOW` rule. `gatewayRules` require a common `rule` (or a
+`defaultRule`); without one, reconciliation fails.
 
 This does not configure Shoot VPN, HTTP proxy or ingress filters in the runtime
 cluster or protect the runtime cluster's own API. Ensure the common rule or a
@@ -184,7 +184,10 @@ spec:
 `spec.deployment.extension.values` still configures the controllers on seeds.
 It is **not** inherited by `runtimeClusterValues`; configure runtime image
 overrides and defaults there explicitly. A rule in the `Garden` resource takes
-precedence over `defaultRule`. Without either rule, reconciliation fails.
+precedence over `defaultRule`. If neither a `rule` nor a `defaultRule` is
+configured (and no `gatewayRules` are set), the extension does not protect any
+Gateways: reconciliation succeeds, and ACLs applied by an earlier configuration
+are removed.
 
 To enable the extension using only the operator `Extension` resource, also add
 `garden` to the ACL resource entry's `autoEnable` list and configure
@@ -205,24 +208,20 @@ gardener-operator (`GARDEN_KUBECONFIG`, enabled by
 operator manages the projected kubeconfig and renews its token.
 
 The required read-only Role and RoleBinding in the virtual Garden's `garden`
-namespace are part of the admission virtual-cluster chart
-(`spec.deployment.admission.virtualCluster`), which gardener-operator deploys
-automatically. They are bound to the ServiceAccount of the injected kubeconfig,
-currently `kube-system/extension`. If a future operator version uses a different
-ServiceAccount, override `runtimeExtension.serviceAccount` in
-`spec.deployment.admission.values`.
+namespace are deployed by the runtime controller itself as a `ManagedResource`
+(`acl-garden-virtual`) that gardener-resource-manager applies to the virtual
+Garden; the admission component is not required. They are bound to the
+ServiceAccount of the injected kubeconfig, currently `kube-system/extension`.
 
-The operator only injects the kubeconfig once the virtual Garden is available and
-only deploys the admission virtual-cluster chart once the Garden has been
-reconciled successfully, which in turn waits for this extension. To avoid a
-deadlock, the controller does not fail if the kubeconfig has not been injected
-yet or the virtual Garden cache cannot sync, for example because the RBAC is
-still missing. It then reconciles without ManagedSeed egress CIDRs and logs
-this. As soon as the cache has synced, the ManagedSeed and Shoot watches trigger
-a reconciliation that adds them. When first enabling an `ALLOW` rule, gardenlets
-of ManagedSeeds might therefore be denied access to the virtual Garden for a
-short time; add their egress networks to `additionalAllowedCidrs` if this is not
-acceptable.
+The operator only injects the kubeconfig once the virtual Garden is available. To
+avoid a deadlock, the controller does not fail if the kubeconfig has not been
+injected yet or the virtual Garden cache cannot sync, for example because the RBAC
+has not been applied yet. It then reconciles without ManagedSeed egress CIDRs and
+logs this. As soon as the cache has synced, the ManagedSeed and Shoot watches
+trigger a reconciliation that adds them. When first enabling an `ALLOW` rule,
+gardenlets of ManagedSeeds might therefore be denied access to the virtual Garden
+for a short time; add their egress networks to `additionalAllowedCidrs` if this
+is not acceptable.
 
 The operator deploys the runtime controller in `runtime-extension-acl`, separate
 from the virtual Garden API Service in `garden`. The controller's pod template

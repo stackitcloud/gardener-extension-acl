@@ -68,8 +68,8 @@ func informersSynced(informers cache.Informers) func(context.Context) bool {
 
 // availableManagedSeedEgressCIDRs returns the ManagedSeed egress CIDRs if the virtual Garden is accessible.
 // Missing access is tolerated: the Garden reconciliation waits for this extension, while gardener-operator only
-// injects the kubeconfig and deploys the required RBAC (admission virtual chart) once the virtual Garden exists
-// and the Garden has been reconciled. The ManagedSeed and Shoot watches trigger a new reconciliation once the
+// injects the kubeconfig once the virtual Garden exists, and the required RBAC is deployed by this extension as
+// ManagedResource (see reconcileGardenRBAC), which is only applied once the virtual Garden is running. The ManagedSeed and Shoot watches trigger a new reconciliation once the
 // virtual Garden cache has synced.
 func (a *actuator) availableManagedSeedEgressCIDRs(ctx context.Context, log logr.Logger) ([]string, error) {
 	if a.gardenReader == nil {

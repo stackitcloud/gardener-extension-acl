@@ -1,10 +1,13 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 
+	"github.com/andybalholm/brotli"
 	gardencorev1beta1 "github.com/gardener/gardener/pkg/apis/core/v1beta1"
 	extensionsv1alpha1 "github.com/gardener/gardener/pkg/apis/extensions/v1alpha1"
 	operatorv1alpha1 "github.com/gardener/gardener/pkg/apis/operator/v1alpha1"
@@ -212,10 +215,62 @@ var _ = Describe("Garden ACL reconciliation", func() {
 		Expect(a.Reconcile(ctx, logger, ext)).To(Succeed())
 	})
 
-	It("rejects a missing rule without creating resources", func() {
+	It("deploys the virtual Garden RBAC as ManagedResource if a Garden kubeconfig was injected", func() {
+		Expect(a.Reconcile(ctx, logger, ext)).To(Succeed())
+
+		mr := &v1alpha1.ManagedResource{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: ResourceNameGardenRBAC, Namespace: namespace}, mr)).To(Succeed())
+		Expect(mr.Spec.Class).To(BeNil())
+
+		secret := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: mr.Spec.SecretRefs[0].Name, Namespace: namespace}, secret)).To(Succeed())
+		Expect(secret.Data).To(HaveKey("data.yaml.br"))
+		raw, err := io.ReadAll(brotli.NewReader(bytes.NewReader(secret.Data["data.yaml.br"])))
+		Expect(err).NotTo(HaveOccurred())
+		manifests := string(raw)
+		Expect(manifests).To(ContainSubstring("kind: Role\n"))
+		Expect(manifests).To(ContainSubstring("managedseeds"))
+		Expect(manifests).To(ContainSubstring("shoots"))
+		Expect(manifests).To(ContainSubstring("kind: RoleBinding"))
+		Expect(manifests).To(ContainSubstring("name: extension"))
+		Expect(manifests).To(ContainSubstring("namespace: kube-system"))
+	})
+
+	It("does not deploy the virtual Garden RBAC without an injected Garden kubeconfig", func() {
+		a.gardenReader = nil
+		Expect(a.Reconcile(ctx, logger, ext)).To(Succeed())
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: ResourceNameGardenRBAC, Namespace: namespace}, &v1alpha1.ManagedResource{})).To(BeNotFoundError())
+	})
+
+	It("does nothing without a configured rule", func() {
 		ext.Spec.ProviderConfig = nil
-		Expect(a.Reconcile(ctx, logger, ext)).To(MatchError(ErrSpecRule))
+		Expect(a.Reconcile(ctx, logger, ext)).To(Succeed())
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: ResourceNameGarden, Namespace: namespace}, &v1alpha1.ManagedResource{})).To(BeNotFoundError())
+	})
+
+	It("removes previously applied ACLs when the rule is removed", func() {
+		Expect(a.Reconcile(ctx, logger, ext)).To(Succeed())
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: ResourceNameGarden, Namespace: namespace}, &v1alpha1.ManagedResource{})).To(Succeed())
+
+		ext.Spec.ProviderConfig = nil
+		Expect(a.Reconcile(ctx, logger, ext)).To(Succeed())
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: ResourceNameGarden, Namespace: namespace}, &v1alpha1.ManagedResource{})).To(BeNotFoundError())
+		// The virtual Garden watches stay active, so their RBAC is kept.
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: ResourceNameGardenRBAC, Namespace: namespace}, &v1alpha1.ManagedResource{})).To(Succeed())
+	})
+
+	It("deploys the virtual Garden RBAC even if the ACL reconciliation fails", func() {
+		gateway.Spec.Servers = nil
+		Expect(k8sClient.Update(ctx, gateway)).To(Succeed())
+		Expect(a.Reconcile(ctx, logger, ext)).NotTo(Succeed())
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: ResourceNameGardenRBAC, Namespace: namespace}, &v1alpha1.ManagedResource{})).To(Succeed())
+	})
+
+	It("rejects gatewayRules without a common rule", func() {
+		ext.Spec.ProviderConfig = &runtime.RawExtension{
+			Raw: []byte(`{"gatewayRules":{"gardener-dashboard":{"rule":{"action":"ALLOW","type":"remote_ip","cidrs":["192.0.2.0/24"]}}}}`),
+		}
+		Expect(a.Reconcile(ctx, logger, ext)).To(MatchError(ErrSpecRule))
 	})
 
 	It("reports missing or unusable API gateways rather than applying an ineffective ACL", func() {

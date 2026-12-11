@@ -241,22 +241,36 @@ func (a *actuator) Reconcile(ctx context.Context, log logr.Logger, ex *extension
 	return a.updateStatus(ctx, ex, extState)
 }
 
+// extensionSpec parses the Extension's providerConfig, applies the default rule
+// and validates the result.
 func (a *actuator) extensionSpec(ex *extensionsv1alpha1.Extension) (*extensionspec.ExtensionSpec, error) {
+	spec, err := parseExtensionSpec(ex)
+	if err != nil {
+		return nil, err
+	}
+	return spec, a.completeExtensionSpec(spec)
+}
+
+// parseExtensionSpec parses the Extension's providerConfig without applying
+// defaults or validating it.
+func parseExtensionSpec(ex *extensionsv1alpha1.Extension) (*extensionspec.ExtensionSpec, error) {
 	spec := &extensionspec.ExtensionSpec{}
 	if ex.Spec.ProviderConfig != nil && ex.Spec.ProviderConfig.Raw != nil {
 		if err := json.Unmarshal(ex.Spec.ProviderConfig.Raw, spec); err != nil {
 			return nil, err
 		}
 	}
+	return spec, nil
+}
+
+// completeExtensionSpec applies the default rule to the spec and validates it.
+func (a *actuator) completeExtensionSpec(spec *extensionspec.ExtensionSpec) error {
 	applyDefaultRule(spec, a.extensionConfig.DefaultRule)
 	// cidrRefs reference the resources of a Shoot, which a Garden does not have.
 	if spec.Rule != nil && len(spec.Rule.CIDRRefs) > 0 {
-		return nil, ErrSpecCIDRRefsUnsupported
+		return ErrSpecCIDRRefsUnsupported
 	}
-	if err := ValidateExtensionSpec(spec, a.extensionConfig.MaxAllowedCIDRs, nil); err != nil {
-		return nil, err
-	}
-	return spec, nil
+	return ValidateExtensionSpec(spec, a.extensionConfig.MaxAllowedCIDRs, nil)
 }
 
 // applyDefaultRule sets the given default rule on the ExtensionSpec if the spec
@@ -386,11 +400,10 @@ func (a *actuator) Delete(ctx context.Context, log logr.Logger, ex *extensionsv1
 	namespace := ex.GetNamespace()
 	log.Info("Component is being deleted", "component", "", "namespace", namespace)
 
-	resourceName := ResourceNameSeed
 	if ex.Spec.Class != nil && *ex.Spec.Class == extensionsv1alpha1.ExtensionClassGarden {
-		resourceName = ResourceNameGarden
+		return a.deleteGardenResources(ctx, log, namespace)
 	}
-	return a.deleteResources(ctx, log, namespace, resourceName)
+	return a.deleteResources(ctx, log, namespace, ResourceNameSeed)
 }
 
 // ForceDelete implements Network.Actuator.
