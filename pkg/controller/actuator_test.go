@@ -341,6 +341,118 @@ var _ = Describe("Garden ACL reconciliation", func() {
 			ContainSubstring("198.51.100.0"), Not(ContainSubstring("192.0.2.0"))))
 	})
 
+	Context("with cidrRefs", func() {
+		const configMapName = "acl-allowed-cidrs"
+
+		declareResource := func(name, apiVersion, kind, refName string) {
+			GinkgoHelper()
+			garden.Spec.Resources = append(garden.Spec.Resources, gardencorev1beta1.NamedResourceReference{
+				Name:        name,
+				ResourceRef: autoscalingv1.CrossVersionObjectReference{APIVersion: apiVersion, Kind: kind, Name: refName},
+			})
+			Expect(k8sClient.Update(ctx, garden)).To(Succeed())
+		}
+		createConfigMap := func(cidrs string) {
+			GinkgoHelper()
+			cm := &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Name: configMapName, Namespace: "garden"},
+				Data:       map[string]string{"cidrs": cidrs},
+			}
+			Expect(k8sClient.Create(ctx, cm)).To(Succeed())
+			DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cm)).To(Succeed()) })
+		}
+
+		BeforeEach(func() {
+			ext.Spec.ProviderConfig.Raw = []byte(`{"rule":{"action":"ALLOW","type":"remote_ip","cidrs":["192.0.2.0/24"],"cidrRefs":[{"name":"office"}]},` +
+				`"gatewayRules":[{"name":"gardener-dashboard","rule":{"action":"ALLOW","type":"remote_ip","cidrRefs":[{"name":"office"}]}}]}`)
+			createNewGatewayWithHosts("gardener-dashboard", namespace, gateway.Spec.Selector, []string{"dashboard.example.com"})
+		})
+
+		It("adds the CIDRs of the referenced ConfigMaps to the common rule and to Gateway rules", func() {
+			declareResource("office", "v1", "ConfigMap", configMapName)
+			createConfigMap("- 203.0.113.0/24\n- 198.18.0.0/15\n")
+
+			Expect(a.Reconcile(ctx, logger, ext)).To(Succeed())
+			data := readResources()
+			Expect(data).To(HaveLen(2))
+			Expect(string(data["acl-api-virtual-garden-kube-apiserver-0.yaml"])).To(And(
+				ContainSubstring("192.0.2.0"), ContainSubstring("203.0.113.0"), ContainSubstring("198.18.0.0")))
+			Expect(string(data["acl-gateway-gardener-dashboard-0.yaml"])).To(And(
+				ContainSubstring("203.0.113.0"), ContainSubstring("198.18.0.0"), Not(ContainSubstring("192.0.2.0"))))
+		})
+
+		It("picks up changes of the referenced ConfigMap", func() {
+			declareResource("office", "v1", "ConfigMap", configMapName)
+			createConfigMap("- 203.0.113.0/24\n")
+			Expect(a.Reconcile(ctx, logger, ext)).To(Succeed())
+
+			cm := &corev1.ConfigMap{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: configMapName, Namespace: "garden"}, cm)).To(Succeed())
+			cm.Data["cidrs"] = "- 100.64.0.0/10\n"
+			Expect(k8sClient.Update(ctx, cm)).To(Succeed())
+
+			Expect(a.Reconcile(ctx, logger, ext)).To(Succeed())
+			Expect(string(readResources()["acl-api-virtual-garden-kube-apiserver-0.yaml"])).To(And(
+				ContainSubstring("100.64.0.0"), Not(ContainSubstring("203.0.113.0"))))
+		})
+
+		It("fails and keeps the applied ACLs if a referenced ConfigMap does not exist", func() {
+			declareResource("office", "v1", "ConfigMap", configMapName)
+			ext.Spec.ProviderConfig.Raw = []byte(`{"rule":{"action":"ALLOW","type":"remote_ip","cidrs":["192.0.2.0/24"]}}`)
+			Expect(a.Reconcile(ctx, logger, ext)).To(Succeed())
+			before := readResources()
+
+			ext.Spec.ProviderConfig.Raw = []byte(`{"rule":{"action":"ALLOW","type":"remote_ip","cidrs":["192.0.2.0/24"],"cidrRefs":[{"name":"office"}]}}`)
+			Expect(a.Reconcile(ctx, logger, ext)).To(MatchError(And(ContainSubstring(configMapName), ContainSubstring("not found"))))
+			Expect(readResources()).To(Equal(before))
+		})
+
+		It("applies the inline CIDRs if ConfigMaps are missing while no ACLs have been applied yet", func() {
+			declareResource("office", "v1", "ConfigMap", configMapName)
+			ext.Spec.ProviderConfig.Raw = []byte(`{"rule":{"action":"ALLOW","type":"remote_ip","cidrs":["192.0.2.0/24"],"cidrRefs":[{"name":"office"}]}}`)
+
+			Expect(a.Reconcile(ctx, logger, ext)).To(Succeed())
+			Expect(string(readResources()["acl-api-virtual-garden-kube-apiserver-0.yaml"])).To(And(
+				ContainSubstring("192.0.2.0"), Not(ContainSubstring("203.0.113.0"))))
+
+			// Once ACLs have been applied, the missing ConfigMap is an error again and the ACLs stay as they are.
+			Expect(a.Reconcile(ctx, logger, ext)).To(MatchError(ContainSubstring("not found")))
+
+			createConfigMap("- 203.0.113.0/24\n")
+			Expect(a.Reconcile(ctx, logger, ext)).To(Succeed())
+			Expect(string(readResources()["acl-api-virtual-garden-kube-apiserver-0.yaml"])).To(And(
+				ContainSubstring("192.0.2.0"), ContainSubstring("203.0.113.0")))
+		})
+
+		It("does not fall back if a rule has no inline CIDRs", func() {
+			declareResource("office", "v1", "ConfigMap", configMapName)
+
+			Expect(a.Reconcile(ctx, logger, ext)).To(MatchError(And(
+				ContainSubstring("not found"), ContainSubstring("no fallback"), ContainSubstring("gardener-dashboard"))))
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: ResourceNameGarden, Namespace: namespace}, &v1alpha1.ManagedResource{})).To(BeNotFoundError())
+		})
+
+		It("fails for names that are not declared in spec.resources", func() {
+			Expect(a.Reconcile(ctx, logger, ext)).To(MatchError(ContainSubstring(`cidrRef "office" not found in Garden spec.resources`)))
+		})
+
+		It("fails for references to other kinds than ConfigMaps", func() {
+			declareResource("office", "v1", "Secret", configMapName)
+			Expect(a.Reconcile(ctx, logger, ext)).To(MatchError(ContainSubstring("must refer to a ConfigMap")))
+		})
+
+		It("does not modify the configured default rule", func() {
+			declareResource("office", "v1", "ConfigMap", configMapName)
+			createConfigMap("- 203.0.113.0/24\n")
+			a.extensionConfig.DefaultRule = &envoyfilters.ACLRule{
+				Action: "ALLOW", Type: "remote_ip", Cidrs: []string{"192.0.2.0/24"},
+			}
+			ext.Spec.ProviderConfig = nil
+			Expect(a.Reconcile(ctx, logger, ext)).To(Succeed())
+			Expect(a.extensionConfig.DefaultRule.Cidrs).To(Equal([]string{"192.0.2.0/24"}))
+		})
+	})
+
 	It("restores and deletes Garden resources without deleting Shoot resources", func() {
 		Expect(managedresources.CreateForSeed(ctx, k8sClient, namespace, ResourceNameSeed, false, map[string][]byte{})).To(Succeed())
 		Expect(k8sClient.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
@@ -830,17 +942,6 @@ var _ = Describe("actuator unit test", func() {
 			Expect(ValidateGardenExtensionSpec(spec, maxallowedCIDRs)).To(MatchError(ErrSpecGatewayDuplicate))
 		})
 
-		It("rejects cidrRefs, which reference Shoot resources", func() {
-			spec.Rule.CIDRRefs = []envoyfilters.CIDRRef{{Name: "cidrs"}}
-			Expect(ValidateGardenExtensionSpec(spec, maxallowedCIDRs)).To(MatchError(ErrSpecCIDRRefsUnsupported))
-
-			spec.Rule.CIDRRefs = nil
-			spec.GatewayRules = []extensionspec.GatewayRule{{Name: "gardener-dashboard", Rule: &envoyfilters.ACLRule{
-				Action: "ALLOW", Type: "remote_ip", CIDRRefs: []envoyfilters.CIDRRef{{Name: "cidrs"}},
-			}}}
-			Expect(ValidateGardenExtensionSpec(spec, maxallowedCIDRs)).To(MatchError(ErrSpecCIDRRefsUnsupported))
-		})
-
 		It("rejects missing and invalid Gateway rules", func() {
 			spec.GatewayRules = []extensionspec.GatewayRule{{Name: "gardener-dashboard"}}
 			Expect(ValidateGardenExtensionSpec(spec, maxallowedCIDRs)).To(MatchError(ErrSpecRule))
@@ -1086,7 +1187,7 @@ var _ = Describe("resolveCIDRRefs", func() {
 			Type:     "remote_ip",
 			CIDRRefs: []envoyfilters.CIDRRef{{Name: "my-cidrs"}},
 		}
-		Expect(a.resolveCIDRRefs(ctx, rule, shootNamespace, shootResources)).To(Succeed())
+		Expect(resolveCIDRRefs(ctx, rule, shootCIDRRefSource{client: a.client, namespace: shootNamespace, resources: shootResources})).To(Succeed())
 		Expect(rule.Cidrs).To(ContainElement("172.16.0.0/12"))
 	})
 
@@ -1096,7 +1197,7 @@ var _ = Describe("resolveCIDRRefs", func() {
 			Type:     "remote_ip",
 			CIDRRefs: []envoyfilters.CIDRRef{{Name: "unknown"}},
 		}
-		Expect(a.resolveCIDRRefs(ctx, rule, shootNamespace, nil)).NotTo(Succeed())
+		Expect(resolveCIDRRefs(ctx, rule, shootCIDRRefSource{client: a.client, namespace: shootNamespace})).NotTo(Succeed())
 	})
 })
 

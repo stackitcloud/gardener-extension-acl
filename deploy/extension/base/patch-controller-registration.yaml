@@ -1,0 +1,9 @@
+apiVersion: core.gardener.cloud/v1beta1
+kind: ControllerRegistration
+metadata:
+  name: acl
+spec:
+  resources:
+  - kind: Extension
+    type: acl
+    workerlessSupported: true

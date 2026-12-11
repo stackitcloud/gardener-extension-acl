@@ -105,6 +105,14 @@ func (o *Options) run(ctx context.Context) error {
 		},
 	}
 
+	if class == extensionsv1alpha1.ExtensionClassGarden {
+		// The Role of the runtime extension only allows reading ConfigMaps (CIDR lists referenced by the
+		// Garden) in the garden namespace.
+		mgrOpts.Cache.ByObject[&corev1.ConfigMap{}] = cache.ByObject{
+			Namespaces: map[string]cache.Config{v1beta1constants.GardenNamespace: {}},
+		}
+	}
+
 	mgr, err := manager.New(o.restOptions.Completed().Config, mgrOpts)
 	if err != nil {
 		return fmt.Errorf("could not instantiate controller-manager: %s", err)

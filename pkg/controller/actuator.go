@@ -28,7 +28,6 @@ import (
 	"github.com/gardener/gardener/extensions/pkg/controller"
 	"github.com/gardener/gardener/extensions/pkg/controller/extension"
 	v1beta1helper "github.com/gardener/gardener/pkg/api/core/v1beta1/helper"
-	gardencorev1beta1 "github.com/gardener/gardener/pkg/apis/core/v1beta1"
 	v1beta1constants "github.com/gardener/gardener/pkg/apis/core/v1beta1/constants"
 	extensionsv1alpha1 "github.com/gardener/gardener/pkg/apis/extensions/v1alpha1"
 	"github.com/gardener/gardener/pkg/chartrenderer"
@@ -39,7 +38,6 @@ import (
 	"github.com/pkg/errors"
 	istionetworkv1beta1 "istio.io/client-go/pkg/apis/networking/v1beta1"
 	appsv1 "k8s.io/api/apps/v1"
-	autoscalingv1 "k8s.io/api/autoscaling/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -52,7 +50,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
-	k8syaml "sigs.k8s.io/yaml"
 
 	"github.com/stackitcloud/gardener-extension-acl/charts"
 	"github.com/stackitcloud/gardener-extension-acl/pkg/controller/config"
@@ -80,17 +77,16 @@ const (
 
 // Error variables for controller pkg
 var (
-	ErrSpecAction              = errors.New("action must either be 'ALLOW' or 'DENY'")
-	ErrSpecRule                = errors.New("rule must be present")
-	ErrSpecType                = errors.New("type must either be 'direct_remote_ip', 'remote_ip' or 'source_ip'")
-	ErrSpecCIDR                = errors.New("CIDRs must not be empty")
-	ErrSpecCIDROrRef           = errors.New("at least one CIDR or one cidrRef must be provided")
-	ErrSpecTooManyCIDRs        = errors.New("number of CIDRs exceeds the maximum allowed")
-	ErrSpecCIDRRefNotInShoot   = errors.New("cidrRef name not found in shoot spec.resources")
-	ErrSpecCIDRRefsUnsupported = errors.New("cidrRefs are not supported for the Garden")
-	ErrSpecGatewayName         = errors.New("gatewayRules must contain valid Garden Gateway names")
-	ErrSpecGatewayDuplicate    = errors.New("gatewayRules must not contain a Gateway name more than once")
-	ErrNoAdvertisedAddresses   = errors.New("advertised addresses are not available, likely because cluster creation has not yet completed")
+	ErrSpecAction            = errors.New("action must either be 'ALLOW' or 'DENY'")
+	ErrSpecRule              = errors.New("rule must be present")
+	ErrSpecType              = errors.New("type must either be 'direct_remote_ip', 'remote_ip' or 'source_ip'")
+	ErrSpecCIDR              = errors.New("CIDRs must not be empty")
+	ErrSpecCIDROrRef         = errors.New("at least one CIDR or one cidrRef must be provided")
+	ErrSpecTooManyCIDRs      = errors.New("number of CIDRs exceeds the maximum allowed")
+	ErrSpecCIDRRefNotInShoot = errors.New("cidrRef name not found in shoot spec.resources")
+	ErrSpecGatewayName       = errors.New("gatewayRules must contain valid Garden Gateway names")
+	ErrSpecGatewayDuplicate  = errors.New("gatewayRules must not contain a Gateway name more than once")
+	ErrNoAdvertisedAddresses = errors.New("advertised addresses are not available, likely because cluster creation has not yet completed")
 )
 
 // ExtensionState contains the State of the Extension
@@ -151,7 +147,9 @@ func (a *actuator) Reconcile(ctx context.Context, log logr.Logger, ex *extension
 	applyDefaultRule(extSpec, a.extensionConfig.DefaultRule)
 
 	if extSpec.Rule != nil {
-		if err := a.resolveCIDRRefs(ctx, extSpec.Rule, ex.GetNamespace(), cluster.Shoot.Spec.Resources); err != nil {
+		if err := resolveCIDRRefs(ctx, extSpec.Rule, shootCIDRRefSource{
+			client: a.client, namespace: ex.GetNamespace(), resources: cluster.Shoot.Spec.Resources,
+		}); err != nil {
 			return err
 		}
 	}
@@ -254,43 +252,6 @@ func applyDefaultRule(spec *extensionspec.ExtensionSpec, defaultRule *envoyfilte
 	}
 }
 
-// resolveCIDRRefs fetches each ConfigMap referenced by rule.CIDRRefs, parses
-// the YAML list stored in data["cidrs"], appends the results to rule.Cidrs, and
-// then normalizes the merged list (removes invalids, deduplicates, collapses
-// subnets). namespace is the shoot control-plane namespace. shootResources maps
-// logical resource reference names to actual CrossVersionObjectReferences.
-func (a *actuator) resolveCIDRRefs(ctx context.Context, rule *envoyfilters.ACLRule, namespace string, shootResources []gardencorev1beta1.NamedResourceReference) error {
-	for _, ref := range rule.CIDRRefs {
-		var cvRef *autoscalingv1.CrossVersionObjectReference
-		for _, r := range shootResources {
-			if r.Name == ref.Name {
-				cvRef = &r.ResourceRef
-				break
-			}
-		}
-		if cvRef == nil {
-			return fmt.Errorf("cidrRef %q not found in shoot spec.resources", ref.Name)
-		}
-		cm := &corev1.ConfigMap{}
-		if err := controller.GetObjectByReference(ctx, a.client, cvRef, namespace, cm); err != nil {
-			return fmt.Errorf("failed to get resource reference %q: %w", ref.Name, err)
-		}
-		raw, ok := cm.Data["cidrs"]
-		if !ok {
-			continue
-		}
-		var cidrs []string
-		if err := k8syaml.Unmarshal([]byte(raw), &cidrs); err != nil {
-			return fmt.Errorf("failed to parse cidrs from ConfigMap %s/%s: %w", cm.Namespace, cm.Name, err)
-		}
-		rule.Cidrs = append(rule.Cidrs, cidrs...)
-	}
-	if len(rule.CIDRRefs) > 0 {
-		rule.Cidrs = helper.NormalizeCIDRs(rule.Cidrs)
-	}
-	return nil
-}
-
 // ValidateExtensionSpec checks if the ExtensionSpec exists, and if its action,
 // type and CIDRs are valid. It also checks if the number of CIDRs does not exceed maxAllowedCIDRs.
 // shootResourceNames is used to verify that each cidrRef name exists in the shoot's spec.resources;
@@ -300,11 +261,8 @@ func ValidateExtensionSpec(spec *extensionspec.ExtensionSpec, maxAllowedCIDRs in
 
 // ValidateGardenExtensionSpec checks the common rule of the GardenExtensionSpec and the rules and names of its
 // Gateway rules. As the common rule applies to every Gateway without a Gateway rule, it is mandatory.
-// cidrRefs reference the resources of a Shoot, which a Garden does not have, so they are rejected.
+// cidrRefs must have been resolved into Cidrs before.
 func ValidateGardenExtensionSpec(spec *extensionspec.GardenExtensionSpec, maxAllowedCIDRs int) error {
-	if spec.Rule != nil && len(spec.Rule.CIDRRefs) > 0 {
-		return ErrSpecCIDRRefsUnsupported
-	}
 	if err := validateRule(spec.Rule, maxAllowedCIDRs, nil); err != nil {
 		return err
 	}
@@ -318,9 +276,6 @@ func ValidateGardenExtensionSpec(spec *extensionspec.GardenExtensionSpec, maxAll
 			return fmt.Errorf("%w: %q", ErrSpecGatewayDuplicate, gateway.Name)
 		}
 		seen[gateway.Name] = struct{}{}
-		if gateway.Rule != nil && len(gateway.Rule.CIDRRefs) > 0 {
-			return fmt.Errorf("invalid rule for Gateway %s: %w", gateway.Name, ErrSpecCIDRRefsUnsupported)
-		}
 		if err := validateRule(gateway.Rule, maxAllowedCIDRs, nil); err != nil {
 			return fmt.Errorf("invalid rule for Gateway %s: %w", gateway.Name, err)
 		}

@@ -13,12 +13,16 @@ import (
 	v1beta1constants "github.com/gardener/gardener/pkg/apis/core/v1beta1/constants"
 	extensionsv1alpha1 "github.com/gardener/gardener/pkg/apis/extensions/v1alpha1"
 	operatorv1alpha1 "github.com/gardener/gardener/pkg/apis/operator/v1alpha1"
+	resourcesv1alpha1 "github.com/gardener/gardener/pkg/apis/resources/v1alpha1"
 	seedmanagementv1alpha1 "github.com/gardener/gardener/pkg/apis/seedmanagement/v1alpha1"
 	"github.com/gardener/gardener/pkg/client/kubernetes"
 	"github.com/gardener/gardener/pkg/utils/managedresources"
 	"github.com/go-logr/logr"
 	istionetworkv1alpha3 "istio.io/client-go/pkg/apis/networking/v1alpha3"
 	istionetworkv1beta1 "istio.io/client-go/pkg/apis/networking/v1beta1"
+	corev1 "k8s.io/api/core/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -64,13 +68,6 @@ func (a *actuator) reconcileGarden(ctx context.Context, log logr.Logger, ex *ext
 	if spec.Rule == nil {
 		spec.Rule = a.extensionConfig.DefaultRule
 	}
-	if err := ValidateGardenExtensionSpec(spec, a.extensionConfig.MaxAllowedCIDRs); err != nil {
-		return err
-	}
-	gatewayRules := make(map[string]*envoyfilters.ACLRule, len(spec.GatewayRules))
-	for _, gatewayRule := range spec.GatewayRules {
-		gatewayRules[gatewayRule.Name] = gatewayRule.Rule
-	}
 
 	gardens := &operatorv1alpha1.GardenList{}
 	if err := a.client.List(ctx, gardens); err != nil {
@@ -78,6 +75,17 @@ func (a *actuator) reconcileGarden(ctx context.Context, log logr.Logger, ex *ext
 	}
 	if len(gardens.Items) != 1 {
 		return fmt.Errorf("expected exactly one Garden resource, found %d", len(gardens.Items))
+	}
+
+	if err := a.resolveGardenCIDRRefs(ctx, log, ex.Namespace, spec, gardens.Items[0].Spec.Resources); err != nil {
+		return err
+	}
+	if err := ValidateGardenExtensionSpec(spec, a.extensionConfig.MaxAllowedCIDRs); err != nil {
+		return err
+	}
+	gatewayRules := make(map[string]*envoyfilters.ACLRule, len(spec.GatewayRules))
+	for _, gatewayRule := range spec.GatewayRules {
+		gatewayRules[gatewayRule.Name] = gatewayRule.Rule
 	}
 
 	gateways := &istionetworkv1beta1.GatewayList{}
@@ -216,6 +224,15 @@ func (a *actuator) reconcileGarden(ctx context.Context, log logr.Logger, ex *ext
 	return managedresources.CreateForSeed(ctx, a.client, ex.Namespace, ResourceNameGarden, false, data)
 }
 
+// managedResourceExists reports whether the ManagedResource with the given name exists.
+func (a *actuator) managedResourceExists(ctx context.Context, namespace, name string) (bool, error) {
+	err := a.client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, &resourcesv1alpha1.ManagedResource{})
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // parseGardenExtensionSpec parses the Garden Extension's providerConfig strictly: unknown fields are rejected, as
 // a misspelled rule would otherwise silently leave Gateways unprotected.
 func parseGardenExtensionSpec(ex *extensionsv1alpha1.Extension) (*extensionspec.GardenExtensionSpec, error) {
@@ -240,7 +257,8 @@ func (a *actuator) deleteGardenResources(ctx context.Context, log logr.Logger, n
 	return nil
 }
 
-func gardenNetworkingPredicate() predicate.TypedPredicate[*operatorv1alpha1.Garden] {
+// gardenPredicate triggers reconciliations if the runtime networking or the resource references of the Garden change.
+func gardenPredicate() predicate.TypedPredicate[*operatorv1alpha1.Garden] {
 	return predicate.TypedFuncs[*operatorv1alpha1.Garden]{
 		UpdateFunc: func(e event.TypedUpdateEvent[*operatorv1alpha1.Garden]) bool {
 			oldNetworks := e.ObjectOld.Spec.RuntimeCluster.Networking
@@ -255,8 +273,39 @@ func gardenNetworkingPredicate() predicate.TypedPredicate[*operatorv1alpha1.Gard
 			slices.Sort(oldNodes)
 			slices.Sort(newNodes)
 
-			return !slices.Equal(oldPods, newPods) || !slices.Equal(oldNodes, newNodes)
+			return !slices.Equal(oldPods, newPods) || !slices.Equal(oldNodes, newNodes) ||
+				!apiequality.Semantic.DeepEqual(e.ObjectOld.Spec.Resources, e.ObjectNew.Spec.Resources)
 		},
+	}
+}
+
+// referencedConfigMapPredicate only lets through changes of the CIDR lists in ConfigMaps.
+func referencedConfigMapPredicate() predicate.TypedPredicate[*corev1.ConfigMap] {
+	return predicate.TypedFuncs[*corev1.ConfigMap]{
+		UpdateFunc: func(e event.TypedUpdateEvent[*corev1.ConfigMap]) bool {
+			return e.ObjectOld.Data["cidrs"] != e.ObjectNew.Data["cidrs"]
+		},
+	}
+}
+
+// mapReferencedConfigMapToGardenExtensions enqueues the Garden-class ACL Extensions if the ConfigMap is
+// referenced in the Garden's spec.resources. The garden namespace contains many unrelated ConfigMaps.
+func mapReferencedConfigMapToGardenExtensions(reader client.Reader) handler.TypedMapFunc[*corev1.ConfigMap, reconcile.Request] {
+	mapToExtensions := mapToGardenExtensions[*corev1.ConfigMap](reader)
+	return func(ctx context.Context, cm *corev1.ConfigMap) []reconcile.Request {
+		gardens := &operatorv1alpha1.GardenList{}
+		if err := reader.List(ctx, gardens); err != nil {
+			return nil
+		}
+		for _, garden := range gardens.Items {
+			for _, resource := range garden.Spec.Resources {
+				if resource.ResourceRef.APIVersion == "v1" && resource.ResourceRef.Kind == "ConfigMap" &&
+					resource.ResourceRef.Name == cm.Name {
+					return mapToExtensions(ctx, cm)
+				}
+			}
+		}
+		return nil
 	}
 }
 
@@ -323,7 +372,13 @@ func watchGarden(mgr manager.Manager, gardenCluster cluster.Cluster) extensionsc
 	builder := extensionscontroller.NewWatchBuilder(func(ctrl controller.Controller) error {
 		return ctrl.Watch(source.Kind(mgr.GetCache(), &operatorv1alpha1.Garden{},
 			handler.TypedEnqueueRequestsFromMapFunc(mapToGardenExtensions[*operatorv1alpha1.Garden](mgr.GetClient())),
-			gardenNetworkingPredicate(),
+			gardenPredicate(),
+		))
+	}, func(ctrl controller.Controller) error {
+		// CIDR lists referenced via cidrRefs. The cache of ConfigMaps is restricted to the garden namespace.
+		return ctrl.Watch(source.Kind(mgr.GetCache(), &corev1.ConfigMap{},
+			handler.TypedEnqueueRequestsFromMapFunc(mapReferencedConfigMapToGardenExtensions(mgr.GetClient())),
+			referencedConfigMapPredicate(),
 		))
 	}, func(ctrl controller.Controller) error {
 		// Additional Garden Gateways may appear after the first reconciliation.
