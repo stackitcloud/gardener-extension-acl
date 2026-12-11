@@ -89,6 +89,7 @@ var (
 	ErrSpecCIDRRefNotInShoot   = errors.New("cidrRef name not found in shoot spec.resources")
 	ErrSpecCIDRRefsUnsupported = errors.New("cidrRefs are not supported for the Garden")
 	ErrSpecGatewayName         = errors.New("gatewayRules must contain valid Garden Gateway names")
+	ErrSpecGatewayDuplicate    = errors.New("gatewayRules must not contain a Gateway name more than once")
 	ErrNoAdvertisedAddresses   = errors.New("advertised addresses are not available, likely because cluster creation has not yet completed")
 )
 
@@ -243,36 +244,6 @@ func (a *actuator) Reconcile(ctx context.Context, log logr.Logger, ex *extension
 
 // extensionSpec parses the Extension's providerConfig, applies the default rule
 // and validates the result.
-func (a *actuator) extensionSpec(ex *extensionsv1alpha1.Extension) (*extensionspec.ExtensionSpec, error) {
-	spec, err := parseExtensionSpec(ex)
-	if err != nil {
-		return nil, err
-	}
-	return spec, a.completeExtensionSpec(spec)
-}
-
-// parseExtensionSpec parses the Extension's providerConfig without applying
-// defaults or validating it.
-func parseExtensionSpec(ex *extensionsv1alpha1.Extension) (*extensionspec.ExtensionSpec, error) {
-	spec := &extensionspec.ExtensionSpec{}
-	if ex.Spec.ProviderConfig != nil && ex.Spec.ProviderConfig.Raw != nil {
-		if err := json.Unmarshal(ex.Spec.ProviderConfig.Raw, spec); err != nil {
-			return nil, err
-		}
-	}
-	return spec, nil
-}
-
-// completeExtensionSpec applies the default rule to the spec and validates it.
-func (a *actuator) completeExtensionSpec(spec *extensionspec.ExtensionSpec) error {
-	applyDefaultRule(spec, a.extensionConfig.DefaultRule)
-	// cidrRefs reference the resources of a Shoot, which a Garden does not have.
-	if spec.Rule != nil && len(spec.Rule.CIDRRefs) > 0 {
-		return ErrSpecCIDRRefsUnsupported
-	}
-	return ValidateExtensionSpec(spec, a.extensionConfig.MaxAllowedCIDRs, nil)
-}
-
 // applyDefaultRule sets the given default rule on the ExtensionSpec if the spec
 // does not define a rule of its own. A rule from the spec (i.e. from the Shoot's
 // providerConfig) always takes precedence; the default is only used as a
@@ -324,24 +295,36 @@ func (a *actuator) resolveCIDRRefs(ctx context.Context, rule *envoyfilters.ACLRu
 // type and CIDRs are valid. It also checks if the number of CIDRs does not exceed maxAllowedCIDRs.
 // shootResourceNames is used to verify that each cidrRef name exists in the shoot's spec.resources;
 func ValidateExtensionSpec(spec *extensionspec.ExtensionSpec, maxAllowedCIDRs int, shootResourceNames []string) error {
-	if err := validateRule(spec.Rule, maxAllowedCIDRs, shootResourceNames); err != nil {
+	return validateRule(spec.Rule, maxAllowedCIDRs, shootResourceNames)
+}
+
+// ValidateGardenExtensionSpec checks the common rule of the GardenExtensionSpec and the rules and names of its
+// Gateway rules. As the common rule applies to every Gateway without a Gateway rule, it is mandatory.
+// cidrRefs reference the resources of a Shoot, which a Garden does not have, so they are rejected.
+func ValidateGardenExtensionSpec(spec *extensionspec.GardenExtensionSpec, maxAllowedCIDRs int) error {
+	if spec.Rule != nil && len(spec.Rule.CIDRRefs) > 0 {
+		return ErrSpecCIDRRefsUnsupported
+	}
+	if err := validateRule(spec.Rule, maxAllowedCIDRs, nil); err != nil {
 		return err
 	}
 
-	for name, gateway := range spec.GatewayRules {
-		if len(validation.IsDNS1123Subdomain(name)) > 0 {
-			return fmt.Errorf("%w: %q", ErrSpecGatewayName, name)
+	seen := make(map[string]struct{}, len(spec.GatewayRules))
+	for i, gateway := range spec.GatewayRules {
+		if len(validation.IsDNS1123Subdomain(gateway.Name)) > 0 {
+			return fmt.Errorf("%w: gatewayRules[%d] has invalid name %q", ErrSpecGatewayName, i, gateway.Name)
 		}
-		if gateway.Rule != nil {
-			if len(gateway.Rule.CIDRRefs) > 0 {
-				return fmt.Errorf("invalid rule for Gateway %s: %w", name, ErrSpecCIDRRefsUnsupported)
-			}
-			if err := validateRule(gateway.Rule, maxAllowedCIDRs, nil); err != nil {
-				return fmt.Errorf("invalid rule for Gateway %s: %w", name, err)
-			}
+		if _, ok := seen[gateway.Name]; ok {
+			return fmt.Errorf("%w: %q", ErrSpecGatewayDuplicate, gateway.Name)
+		}
+		seen[gateway.Name] = struct{}{}
+		if gateway.Rule != nil && len(gateway.Rule.CIDRRefs) > 0 {
+			return fmt.Errorf("invalid rule for Gateway %s: %w", gateway.Name, ErrSpecCIDRRefsUnsupported)
+		}
+		if err := validateRule(gateway.Rule, maxAllowedCIDRs, nil); err != nil {
+			return fmt.Errorf("invalid rule for Gateway %s: %w", gateway.Name, err)
 		}
 	}
-
 	return nil
 }
 

@@ -133,9 +133,9 @@ discovery server, and observability endpoints. This also covers Gateways created
 after the extension starts reconciling. The API Gateway is required; the
 wildcard-certificate API Gateway is protected when present.
 
-Use `gatewayRules` to override the common rule for a specific Gateway, keyed by
-its resource name. For example, to allow a different client range to the
-dashboard while other Gateways continue to use `rule`:
+Use `gatewayRules`, a list of entries each naming a Gateway, to override the
+common rule for that Gateway. For example, to allow a different client range to
+the dashboard while other Gateways continue to use `rule`:
 
 ```yaml
       providerConfig:
@@ -144,16 +144,24 @@ dashboard while other Gateways continue to use `rule`:
           type: remote_ip
           cidrs: ["203.0.113.0/24"]
         gatewayRules:
-          gardener-dashboard:
+          - name: gardener-dashboard
             rule:
               action: ALLOW
               type: remote_ip
               cidrs: ["198.51.100.0/24"]
 ```
 
-Each override replaces `rule` completely. Its Gateway must exist or
-reconciliation fails. Runtime Pod/Node CIDRs and `additionalAllowedCidrs` are
-added to every `ALLOW` rule, while ManagedSeed egress CIDRs are added only to
+Each override replaces `rule` completely and must contain a `rule`. Gateway
+names must be unique. A named Gateway does not have to exist yet, so the
+desired state can be applied in one step together with the `Garden`: its rule
+takes effect once gardener-operator or another component creates the Gateway.
+Check the controller logs for names that never match, as a misspelled name
+leaves that Gateway on the common `rule`.
+`gatewayRules` is only available in the Garden's `providerConfig`; Shoots reject
+it, as they only support the single `rule`. Unknown fields in the Garden's
+`providerConfig` are rejected.
+
+Runtime Pod/Node CIDRs and `additionalAllowedCidrs` are added to every `ALLOW` rule, while ManagedSeed egress CIDRs are added only to
 the API Gateway's `ALLOW` rule. `gatewayRules` require a common `rule` (or a
 `defaultRule`); without one, reconciliation fails.
 

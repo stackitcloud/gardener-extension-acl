@@ -56,6 +56,13 @@ var _ = Describe("Shoot validator", func() {
 				Expect(shootValidator.Validate(ctx, shoot, nil)).To(Succeed())
 			})
 
+			It("should return err if Garden-only fields like gatewayRules are specified", func() {
+				shoot.Spec.Extensions[0].ProviderConfig = &runtime.RawExtension{Raw: []byte(
+					`{"rule":{"action":"ALLOW","cidrs":["1.2.3.4/24"],"type":"remote_ip"},"gatewayRules":[{"name":"kube-apiserver","rule":{"action":"ALLOW","cidrs":["1.2.3.4/24"],"type":"remote_ip"}}]}`,
+				)}
+				Expect(shootValidator.Validate(ctx, shoot, nil)).To(MatchError(ContainSubstring("unknown field")))
+			})
+
 			It("should return err if too many cidrs are specified in acl extension", func() {
 				shoot.Spec.Extensions[0].ProviderConfig = &runtime.RawExtension{Raw: []byte(tooManyCIDRs)}
 				err := shootValidator.Validate(ctx, shoot, nil)

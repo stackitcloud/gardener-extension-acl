@@ -1,6 +1,7 @@
 package validator
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -88,7 +89,10 @@ func (s *shootValidator) decodeExtensionSpec(aclExt *runtime.RawExtension) (*ext
 	extSpec := &extensionspec.ExtensionSpec{}
 
 	if aclExt != nil && aclExt.Raw != nil {
-		if err := json.Unmarshal(aclExt.Raw, &extSpec); err != nil {
+		// Reject unknown fields, e.g. the Garden-only gatewayRules, instead of silently ignoring them.
+		decoder := json.NewDecoder(bytes.NewReader(aclExt.Raw))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(extSpec); err != nil {
 			return nil, err
 		}
 	}

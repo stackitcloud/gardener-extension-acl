@@ -1,7 +1,9 @@
 package controller
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -30,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"github.com/stackitcloud/gardener-extension-acl/pkg/envoyfilters"
+	"github.com/stackitcloud/gardener-extension-acl/pkg/extensionspec"
 )
 
 // ResourceNameGarden is the ManagedResource containing the virtual Garden ACLs.
@@ -45,7 +48,7 @@ func (a *actuator) reconcileGarden(ctx context.Context, log logr.Logger, ex *ext
 		}
 	}
 
-	spec, err := parseExtensionSpec(ex)
+	spec, err := parseGardenExtensionSpec(ex)
 	if err != nil {
 		return err
 	}
@@ -58,8 +61,15 @@ func (a *actuator) reconcileGarden(ctx context.Context, log logr.Logger, ex *ext
 		log.Info("No ACL rule configured for the Garden, not protecting any Gateways")
 		return a.deleteResources(ctx, log, ex.Namespace, ResourceNameGarden)
 	}
-	if err := a.completeExtensionSpec(spec); err != nil {
+	if spec.Rule == nil {
+		spec.Rule = a.extensionConfig.DefaultRule
+	}
+	if err := ValidateGardenExtensionSpec(spec, a.extensionConfig.MaxAllowedCIDRs); err != nil {
 		return err
+	}
+	gatewayRules := make(map[string]*envoyfilters.ACLRule, len(spec.GatewayRules))
+	for _, gatewayRule := range spec.GatewayRules {
+		gatewayRules[gatewayRule.Name] = gatewayRule.Rule
 	}
 
 	gardens := &operatorv1alpha1.GardenList{}
@@ -84,16 +94,13 @@ func (a *actuator) reconcileGarden(ctx context.Context, log logr.Logger, ex *ext
 	if !apiGatewayFound {
 		return fmt.Errorf("virtual Garden API gateway %s was not found", operatorv1alpha1.DeploymentNameVirtualGardenKubeAPIServer)
 	}
-	for name := range spec.GatewayRules {
-		found := false
-		for i := range gateways.Items {
-			if gateways.Items[i].Name == name {
-				found = true
-				break
-			}
-		}
-		if !found {
-			return fmt.Errorf("configured virtual Garden gateway %s was not found", name)
+	// Gateways other than the API Gateway are deployed by gardener-operator and other components after this
+	// extension has been created, so a configured Gateway may not exist yet when a Garden is created with the
+	// extension enabled. This must not fail the reconciliation: the Gateway watch triggers a new reconciliation
+	// once the Gateway is created, which then applies its rule.
+	for _, rule := range spec.GatewayRules {
+		if !slices.ContainsFunc(gateways.Items, func(gw *istionetworkv1beta1.Gateway) bool { return gw.Name == rule.Name }) {
+			log.Info("Configured Garden Gateway does not exist (yet), its rule is applied once it is created", "gateway", rule.Name)
 		}
 	}
 
@@ -104,8 +111,8 @@ func (a *actuator) reconcileGarden(ctx context.Context, log logr.Logger, ex *ext
 		namePrefix string
 	}
 	ruleFor := func(name string) *envoyfilters.ACLRule {
-		if gateway, ok := spec.GatewayRules[name]; ok && gateway.Rule != nil {
-			return gateway.Rule
+		if rule, ok := gatewayRules[name]; ok {
+			return rule
 		}
 		return spec.Rule
 	}
@@ -142,7 +149,7 @@ func (a *actuator) reconcileGarden(ctx context.Context, log logr.Logger, ex *ext
 		gatewayNames = append(gatewayNames, gateways.Items[i].Name)
 	}
 	slices.Sort(gatewayNames)
-	var gatewayRules []gatewayRule
+	var gatewayACLs []gatewayRule
 	for _, name := range gatewayNames {
 		rule := ruleFor(name)
 		cidrs := baseAllowedCIDRs
@@ -153,7 +160,7 @@ func (a *actuator) reconcileGarden(ctx context.Context, log logr.Logger, ex *ext
 				cidrs = slices.Concat(baseAllowedCIDRs, managedSeedCIDRs)
 			}
 		}
-		gatewayRules = append(gatewayRules, gatewayRule{
+		gatewayACLs = append(gatewayACLs, gatewayRule{
 			name:       name,
 			rule:       rule,
 			cidrs:      cidrs,
@@ -162,7 +169,7 @@ func (a *actuator) reconcileGarden(ctx context.Context, log logr.Logger, ex *ext
 	}
 
 	data := map[string][]byte{}
-	for _, gw := range gatewayRules {
+	for _, gw := range gatewayACLs {
 		name := gw.name
 		gateway := &istionetworkv1beta1.Gateway{}
 		if err := a.client.Get(ctx, client.ObjectKey{Namespace: ex.Namespace, Name: name}, gateway); err != nil {
@@ -207,6 +214,20 @@ func (a *actuator) reconcileGarden(ctx context.Context, log logr.Logger, ex *ext
 		return fmt.Errorf("virtual Garden gateways have no servers")
 	}
 	return managedresources.CreateForSeed(ctx, a.client, ex.Namespace, ResourceNameGarden, false, data)
+}
+
+// parseGardenExtensionSpec parses the Garden Extension's providerConfig strictly: unknown fields are rejected, as
+// a misspelled rule would otherwise silently leave Gateways unprotected.
+func parseGardenExtensionSpec(ex *extensionsv1alpha1.Extension) (*extensionspec.GardenExtensionSpec, error) {
+	spec := &extensionspec.GardenExtensionSpec{}
+	if ex.Spec.ProviderConfig != nil && ex.Spec.ProviderConfig.Raw != nil {
+		decoder := json.NewDecoder(bytes.NewReader(ex.Spec.ProviderConfig.Raw))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(spec); err != nil {
+			return nil, fmt.Errorf("invalid Garden providerConfig: %w", err)
+		}
+	}
+	return spec, nil
 }
 
 // deleteGardenResources deletes the ManagedResources of the Garden ACLs and of the virtual Garden RBAC.
