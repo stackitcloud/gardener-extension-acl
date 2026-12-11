@@ -1,0 +1,14 @@
+# CIDR list for the ACL extension on the Garden. It is referenced by name via
+# `spec.resources` of the operator Garden resource and `cidrRefs` in the ACL
+# providerConfig (see the README). It must live in the garden namespace of the
+# runtime cluster.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: acl-office-cidrs
+  namespace: garden
+data:
+  cidrs: |
+    - 203.0.113.0/24
+    - 198.51.100.8/32
+    - 2001:db8::/48

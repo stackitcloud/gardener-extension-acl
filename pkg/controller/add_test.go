@@ -23,6 +23,8 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	istionetworkingv1beta1 "istio.io/client-go/pkg/apis/networking/v1beta1"
+	autoscalingv1 "k8s.io/api/autoscaling/v1"
+	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 )
@@ -49,14 +51,14 @@ var _ = Describe("infrastructurePredicate", func() {
 		})
 	})
 
-	var _ = Describe("gardenNetworkingPredicate", func() {
+	var _ = Describe("gardenPredicate", func() {
 		var (
 			p      predicate.TypedPredicate[*operatorv1alpha1.Garden]
 			garden *operatorv1alpha1.Garden
 		)
 
 		BeforeEach(func() {
-			p = gardenNetworkingPredicate()
+			p = gardenPredicate()
 			garden = &operatorv1alpha1.Garden{
 				Spec: operatorv1alpha1.GardenSpec{
 					RuntimeCluster: operatorv1alpha1.RuntimeCluster{
@@ -79,6 +81,15 @@ var _ = Describe("infrastructurePredicate", func() {
 			Expect(p.Update(event.TypedUpdateEvent[*operatorv1alpha1.Garden]{ObjectOld: garden, ObjectNew: updated})).To(BeTrue())
 		})
 
+		It("reconciles when the resource references change", func() {
+			updated := garden.DeepCopy()
+			updated.Spec.Resources = []gardencorev1beta1.NamedResourceReference{{
+				Name:        "office",
+				ResourceRef: autoscalingv1.CrossVersionObjectReference{APIVersion: "v1", Kind: "ConfigMap", Name: "cidrs"},
+			}}
+			Expect(p.Update(event.TypedUpdateEvent[*operatorv1alpha1.Garden]{ObjectOld: garden, ObjectNew: updated})).To(BeTrue())
+		})
+
 		It("ignores unrelated changes and reordered CIDRs", func() {
 			updated := garden.DeepCopy()
 			slices.Reverse(updated.Spec.RuntimeCluster.Networking.Pods)
@@ -88,6 +99,21 @@ var _ = Describe("infrastructurePredicate", func() {
 			updated = garden.DeepCopy()
 			updated.Spec.RuntimeCluster.Ingress.Domains = []operatorv1alpha1.DNSDomain{{Name: "example.com"}}
 			Expect(p.Update(event.TypedUpdateEvent[*operatorv1alpha1.Garden]{ObjectOld: garden, ObjectNew: updated})).To(BeFalse())
+		})
+	})
+
+	var _ = Describe("referencedConfigMapPredicate", func() {
+		It("only reconciles when the CIDR list changes", func() {
+			p := referencedConfigMapPredicate()
+			cm := &corev1.ConfigMap{Data: map[string]string{"cidrs": "- 192.0.2.0/24"}}
+
+			other := cm.DeepCopy()
+			other.Data["other"] = "value"
+			Expect(p.Update(event.TypedUpdateEvent[*corev1.ConfigMap]{ObjectOld: cm, ObjectNew: other})).To(BeFalse())
+
+			changed := cm.DeepCopy()
+			changed.Data["cidrs"] = "- 198.51.100.0/24"
+			Expect(p.Update(event.TypedUpdateEvent[*corev1.ConfigMap]{ObjectOld: cm, ObjectNew: changed})).To(BeTrue())
 		})
 	})
 

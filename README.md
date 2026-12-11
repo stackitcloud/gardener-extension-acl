@@ -165,6 +165,48 @@ Runtime Pod/Node CIDRs and `additionalAllowedCidrs` are added to every `ALLOW` r
 the API Gateway's `ALLOW` rule. `gatewayRules` require a common `rule` (or a
 `defaultRule`); without one, reconciliation fails.
 
+### CIDR lists from ConfigMaps
+
+Like for Shoots, `rule` and the rules in `gatewayRules` accept `cidrRefs` to source
+CIDRs from ConfigMaps. The name of a `cidrRef` must be declared in the `Garden`'s
+`spec.resources`, which refers to a ConfigMap in the `garden` namespace of the
+runtime cluster. Unlike for Shoots, there is no `ref-` copy of the ConfigMap.
+
+```yaml
+spec:
+  resources:
+    - name: office-cidrs
+      resourceRef:
+        apiVersion: v1
+        kind: ConfigMap
+        name: acl-office-cidrs   # ConfigMap in the garden namespace of the runtime cluster
+  extensions:
+    - type: acl
+      providerConfig:
+        rule:
+          action: ALLOW
+          type: remote_ip
+          cidrRefs:
+            - name: office-cidrs
+```
+
+The ConfigMap needs a `data.cidrs` key with a YAML list of CIDRs, which is merged
+with the inline `cidrs` and normalized. Changes to the ConfigMap and to
+`spec.resources` trigger a new reconciliation. Only ConfigMaps are supported.
+
+If a referenced name is not declared or its ConfigMap cannot be read, the
+reconciliation fails and the ACLs applied before stay in place, instead of
+applying a partial allow- or deny-list.
+
+There is one exception so that a `Garden` can be created together with its
+ConfigMaps, as the `Garden`'s reconciliation waits for this extension: while no
+ACLs have been applied yet, ConfigMaps that do not exist yet are ignored and the
+rules are applied with their inline `cidrs` only. This only works if every rule
+has inline `cidrs`; otherwise the reconciliation fails. The ConfigMaps are added
+as soon as they are created. Check the controller logs for the fallback, as
+clients that are only listed in a ConfigMap are denied (`ALLOW`) or allowed
+(`DENY`) until then.
+
 This does not configure Shoot VPN, HTTP proxy or ingress filters in the runtime
 cluster or protect the runtime cluster's own API. Ensure the common rule or a
 Gateway-specific override allows required monitoring, health-check, and
