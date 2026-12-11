@@ -36,8 +36,29 @@ import (
 const ResourceNameGarden = "acl-garden"
 
 func (a *actuator) reconcileGarden(ctx context.Context, log logr.Logger, ex *extensionsv1alpha1.Extension) error {
-	spec, err := a.extensionSpec(ex)
+	// The virtual Garden watches on ManagedSeeds and Shoots start with the controller, independent of the ACL
+	// configuration. Grant the injected kubeconfig access first, so that neither a missing rule nor any failure
+	// further down (e.g. missing Gateways) leaves them without permissions.
+	if a.gardenReader != nil {
+		if err := a.reconcileGardenRBAC(ctx, ex.Namespace); err != nil {
+			return err
+		}
+	}
+
+	spec, err := parseExtensionSpec(ex)
 	if err != nil {
+		return err
+	}
+	// The extension is enabled for the Garden (e.g. via autoEnable) but no ACL
+	// is configured, neither in the Garden's providerConfig nor via a default
+	// rule. Nothing is to be protected, so remove any ACLs applied earlier
+	// instead of failing the reconciliation. gatewayRules without a common
+	// rule are a misconfiguration and are still reported by the validation.
+	if spec.Rule == nil && a.extensionConfig.DefaultRule == nil && len(spec.GatewayRules) == 0 {
+		log.Info("No ACL rule configured for the Garden, not protecting any Gateways")
+		return a.deleteResources(ctx, log, ex.Namespace, ResourceNameGarden)
+	}
+	if err := a.completeExtensionSpec(spec); err != nil {
 		return err
 	}
 
@@ -188,6 +209,16 @@ func (a *actuator) reconcileGarden(ctx context.Context, log logr.Logger, ex *ext
 	return managedresources.CreateForSeed(ctx, a.client, ex.Namespace, ResourceNameGarden, false, data)
 }
 
+// deleteGardenResources deletes the ManagedResources of the Garden ACLs and of the virtual Garden RBAC.
+func (a *actuator) deleteGardenResources(ctx context.Context, log logr.Logger, namespace string) error {
+	for _, name := range []string{ResourceNameGarden, ResourceNameGardenRBAC} {
+		if err := a.deleteResources(ctx, log, namespace, name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func gardenNetworkingPredicate() predicate.TypedPredicate[*operatorv1alpha1.Garden] {
 	return predicate.TypedFuncs[*operatorv1alpha1.Garden]{
 		UpdateFunc: func(e event.TypedUpdateEvent[*operatorv1alpha1.Garden]) bool {
@@ -261,8 +292,8 @@ func mapToGardenExtensions[T client.Object](reader client.Reader) handler.TypedM
 }
 
 // nonBlockingSource hides the WaitForSync method of a syncing source, so the controller starts without waiting
-// for the source's cache. The virtual Garden informers cannot sync before the RBAC deployed with the admission
-// virtual chart exists, which gardener-operator only deploys after the Garden (and thus this extension) is ready.
+// for the source's cache. The virtual Garden informers cannot sync before the RBAC exists, which the extension
+// deploys as ManagedResource once it reconciles and which is applied as soon as the virtual Garden is running.
 type nonBlockingSource struct {
 	source.Source
 }
