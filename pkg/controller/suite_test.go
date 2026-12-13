@@ -120,6 +120,16 @@ func createNewIstioNamespace() string { //nolint:gocritic // no named results ne
 	return generatedName
 }
 
+// ensureVirtualGardenIstioNamespace creates the namespace of the virtual garden
+// ingress gateway if it does not exist yet. It is never deleted, because
+// envtest does not finalize namespaces and the tests need to reuse it.
+func ensureVirtualGardenIstioNamespace() string {
+	const name = "virtual-garden-istio-ingress"
+	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, namespace))).To(Succeed())
+	return name
+}
+
 func createNewIstioDeployment(namespace string, labels map[string]string) {
 	deployment := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{

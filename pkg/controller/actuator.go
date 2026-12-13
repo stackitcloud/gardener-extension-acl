@@ -548,11 +548,37 @@ func (a *actuator) findIstioNamespaceForExtension(
 	if err != nil {
 		return "", nil, err
 	}
-	if len(deployments.Items) != 1 {
-		return "", nil, fmt.Errorf("no istio namespace could be selected, because the number of deployments found is %d", len(deployments.Items))
+	if len(deployments.Items) == 1 {
+		return deployments.Items[0].Namespace, gw.Spec.Selector, nil
 	}
 
-	return deployments.Items[0].Namespace, gw.Spec.Selector, nil
+	// More than one Deployment matches the selector. This happens on Gardener
+	// versions whose Gateway selector does not yet carry the istio-role label,
+	// when the seed is also the gardener-operator runtime cluster: the
+	// virtual garden ingress gateway then has the same labels as the seed's
+	// ingress gateway. A shoot is always served by a seed ingress gateway.
+	candidates := filterSeedIstioIngressDeployments(deployments.Items)
+	if len(candidates) != 1 {
+		return "", nil, fmt.Errorf("no istio namespace could be selected, because the number of deployments found is %d (%d in seed istio ingress namespaces)", len(deployments.Items), len(candidates))
+	}
+
+	return candidates[0].Namespace, gw.Spec.Selector, nil
+}
+
+// filterSeedIstioIngressDeployments keeps only the Deployments that live in a
+// seed istio ingress namespace managed by gardenlet: the default one
+// (`istio-ingress`), zonal ones (`istio-ingress--<zone>`) and exposure class
+// handler ones (`istio-ingress-handler-<name>`). The ingress gateway of the
+// virtual garden (`virtual-garden-istio-ingress`) is dropped.
+func filterSeedIstioIngressDeployments(deployments []appsv1.Deployment) []appsv1.Deployment {
+	var out []appsv1.Deployment
+	for i := range deployments {
+		ns := deployments[i].Namespace
+		if ns == v1beta1constants.DefaultSNIIngressNamespace || strings.HasPrefix(ns, v1beta1constants.DefaultSNIIngressNamespace+"-") {
+			out = append(out, deployments[i])
+		}
+	}
+	return out
 }
 
 // ingressGroup holds the hosts and the istio workload selector+namespace for
@@ -614,12 +640,16 @@ func (a *actuator) findIngressGatewayGroups(ctx context.Context, log logr.Logger
 			return nil, err
 		}
 		log.Info("findIngressGatewayGroups: deployment lookup", "selector", sel, "found", len(deployments.Items))
-		if len(deployments.Items) != 1 {
+		candidates := deployments.Items
+		if len(candidates) > 1 {
+			candidates = filterSeedIstioIngressDeployments(candidates)
+		}
+		if len(candidates) != 1 {
 			return nil, fmt.Errorf("could not resolve istio namespace for ingress selector %v: found %d deployments", sel, len(deployments.Items))
 		}
 		slices.Sort(hosts)
 		groups = append(groups, ingressGroup{
-			Namespace: deployments.Items[0].Namespace,
+			Namespace: candidates[0].Namespace,
 			Labels:    sel,
 			Hosts:     hosts,
 		})
