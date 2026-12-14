@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 
@@ -17,6 +18,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	fakeclient "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 )
@@ -69,13 +71,53 @@ var _ = Describe("ManagedSeed egress CIDRs", func() {
 		Expect(cidrs).To(Equal([]string{"203.0.113.0/24", "203.0.113.8/32"}))
 	})
 
-	It("returns an error when a ManagedSeed references a missing Shoot", func() {
-		gardenClient := newFakeVirtualGardenClient(&seedmanagementv1alpha1.ManagedSeed{
-			ObjectMeta: metav1.ObjectMeta{Name: "seed-a", Namespace: "garden"},
-			Spec: seedmanagementv1alpha1.ManagedSeedSpec{
-				Shoot: &seedmanagementv1alpha1.Shoot{Name: "missing-shoot"},
+	It("skips ManagedSeeds whose Shoot does not exist", func() {
+		gardenClient := newFakeVirtualGardenClient(
+			&seedmanagementv1alpha1.ManagedSeed{
+				ObjectMeta: metav1.ObjectMeta{Name: "seed-a", Namespace: "garden"},
+				Spec: seedmanagementv1alpha1.ManagedSeedSpec{
+					Shoot: &seedmanagementv1alpha1.Shoot{Name: "missing-shoot"},
+				},
 			},
-		})
+			&seedmanagementv1alpha1.ManagedSeed{
+				ObjectMeta: metav1.ObjectMeta{Name: "seed-b", Namespace: "garden"},
+				Spec: seedmanagementv1alpha1.ManagedSeedSpec{
+					Shoot: &seedmanagementv1alpha1.Shoot{Name: "shoot-b"},
+				},
+			},
+			&gardencorev1beta1.Shoot{
+				ObjectMeta: metav1.ObjectMeta{Name: "shoot-b", Namespace: "garden"},
+				Status: gardencorev1beta1.ShootStatus{
+					Networking: &gardencorev1beta1.NetworkingStatus{
+						EgressCIDRs: []string{"203.0.113.8/32"},
+					},
+				},
+			},
+		)
+
+		cidrs, err := managedSeedEgressCIDRs(context.Background(), gardenClient)
+
+		Expect(err).NotTo(HaveOccurred())
+		Expect(cidrs).To(Equal([]string{"203.0.113.8/32"}))
+	})
+
+	It("returns an error when the Shoot of a ManagedSeed cannot be read", func() {
+		scheme := runtime.NewScheme()
+		Expect(gardencorev1beta1.AddToScheme(scheme)).To(Succeed())
+		Expect(seedmanagementv1alpha1.AddToScheme(scheme)).To(Succeed())
+		gardenClient := interceptor.NewClient(
+			fakeclient.NewClientBuilder().WithScheme(scheme).WithObjects(&seedmanagementv1alpha1.ManagedSeed{
+				ObjectMeta: metav1.ObjectMeta{Name: "seed-a", Namespace: "garden"},
+				Spec: seedmanagementv1alpha1.ManagedSeedSpec{
+					Shoot: &seedmanagementv1alpha1.Shoot{Name: "shoot-a"},
+				},
+			}).Build(),
+			interceptor.Funcs{
+				Get: func(_ context.Context, _ client.WithWatch, _ client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
+					return errors.New("forbidden")
+				},
+			},
+		)
 
 		_, err := managedSeedEgressCIDRs(context.Background(), gardenClient)
 

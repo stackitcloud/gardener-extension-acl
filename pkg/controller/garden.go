@@ -113,7 +113,7 @@ func (a *actuator) reconcileGarden(ctx context.Context, log logr.Logger, ex *ext
 	}
 
 	type gatewayRule struct {
-		name       string
+		gateway    *istionetworkv1beta1.Gateway
 		rule       *envoyfilters.ACLRule
 		cidrs      []string
 		namePrefix string
@@ -152,24 +152,21 @@ func (a *actuator) reconcileGarden(ctx context.Context, log logr.Logger, ex *ext
 		a.extensionConfig.AdditionalAllowedCIDRs,
 	)
 
-	gatewayNames := make([]string, 0, len(gateways.Items))
-	for i := range gateways.Items {
-		gatewayNames = append(gatewayNames, gateways.Items[i].Name)
-	}
-	slices.Sort(gatewayNames)
+	sortedGateways := slices.Clone(gateways.Items)
+	slices.SortFunc(sortedGateways, func(a, b *istionetworkv1beta1.Gateway) int { return strings.Compare(a.Name, b.Name) })
 	var gatewayACLs []gatewayRule
-	for _, name := range gatewayNames {
-		rule := ruleFor(name)
+	for _, gateway := range sortedGateways {
+		rule := ruleFor(gateway.Name)
 		cidrs := baseAllowedCIDRs
 		namePrefix := "acl-gateway"
-		if _, isAPIGateway := apiGatewayNames[name]; isAPIGateway {
+		if _, isAPIGateway := apiGatewayNames[gateway.Name]; isAPIGateway {
 			namePrefix = "acl-api"
 			if strings.EqualFold(rule.Action, "ALLOW") {
 				cidrs = slices.Concat(baseAllowedCIDRs, managedSeedCIDRs)
 			}
 		}
 		gatewayACLs = append(gatewayACLs, gatewayRule{
-			name:       name,
+			gateway:    gateway,
 			rule:       rule,
 			cidrs:      cidrs,
 			namePrefix: namePrefix,
@@ -178,11 +175,7 @@ func (a *actuator) reconcileGarden(ctx context.Context, log logr.Logger, ex *ext
 
 	data := map[string][]byte{}
 	for _, gw := range gatewayACLs {
-		name := gw.name
-		gateway := &istionetworkv1beta1.Gateway{}
-		if err := a.client.Get(ctx, client.ObjectKey{Namespace: ex.Namespace, Name: name}, gateway); err != nil {
-			return fmt.Errorf("failed to get virtual Garden gateway %s: %w", name, err)
-		}
+		gateway, name := gw.gateway, gw.gateway.Name
 
 		namespace, err := a.findIstioNamespace(ctx, gateway.Spec.Selector)
 		if err != nil {
@@ -283,7 +276,7 @@ func gardenPredicate() predicate.TypedPredicate[*operatorv1alpha1.Garden] {
 func referencedConfigMapPredicate() predicate.TypedPredicate[*corev1.ConfigMap] {
 	return predicate.TypedFuncs[*corev1.ConfigMap]{
 		UpdateFunc: func(e event.TypedUpdateEvent[*corev1.ConfigMap]) bool {
-			return e.ObjectOld.Data["cidrs"] != e.ObjectNew.Data["cidrs"]
+			return e.ObjectOld.Data[cidrRefsKey] != e.ObjectNew.Data[cidrRefsKey]
 		},
 	}
 }

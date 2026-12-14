@@ -241,8 +241,6 @@ func (a *actuator) Reconcile(ctx context.Context, log logr.Logger, ex *extension
 	return a.updateStatus(ctx, ex, extState)
 }
 
-// extensionSpec parses the Extension's providerConfig, applies the default rule
-// and validates the result.
 // applyDefaultRule sets the given default rule on the ExtensionSpec if the spec
 // does not define a rule of its own. A rule from the spec (i.e. from the Shoot's
 // providerConfig) always takes precedence; the default is only used as a

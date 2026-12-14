@@ -12,6 +12,7 @@ import (
 	seedmanagementv1alpha1 "github.com/gardener/gardener/pkg/apis/seedmanagement/v1alpha1"
 	"github.com/gardener/gardener/pkg/client/kubernetes"
 	"github.com/go-logr/logr"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -69,8 +70,8 @@ func informersSynced(informers cache.Informers) func(context.Context) bool {
 // availableManagedSeedEgressCIDRs returns the ManagedSeed egress CIDRs if the virtual Garden is accessible.
 // Missing access is tolerated: the Garden reconciliation waits for this extension, while gardener-operator only
 // injects the kubeconfig once the virtual Garden exists, and the required RBAC is deployed by this extension as
-// ManagedResource (see reconcileGardenRBAC), which is only applied once the virtual Garden is running. The ManagedSeed and Shoot watches trigger a new reconciliation once the
-// virtual Garden cache has synced.
+// ManagedResource (see reconcileGardenRBAC), which is only applied once the virtual Garden is running. The
+// ManagedSeed and Shoot watches trigger a new reconciliation once the virtual Garden cache has synced.
 func (a *actuator) availableManagedSeedEgressCIDRs(ctx context.Context, log logr.Logger) ([]string, error) {
 	if a.gardenReader == nil {
 		log.Info("Virtual Garden kubeconfig has not been injected, ManagedSeed egress CIDRs are not allowed yet",
@@ -99,6 +100,12 @@ func managedSeedEgressCIDRs(ctx context.Context, gardenClient client.Reader) ([]
 		shootKey := client.ObjectKey{Namespace: managedSeed.Namespace, Name: managedSeed.Spec.Shoot.Name}
 		shoot := &gardencorev1beta1.Shoot{}
 		if err := gardenClient.Get(ctx, shootKey, shoot); err != nil {
+			// The Shoot may not exist (yet or anymore), e.g. while the ManagedSeed is being created or deleted.
+			// It has no egress CIDRs then and must not block the Garden reconciliation. The Shoot watch triggers
+			// a new reconciliation once it is created.
+			if apierrors.IsNotFound(err) {
+				continue
+			}
 			return nil, fmt.Errorf("failed to get Shoot %s referenced by ManagedSeed %s/%s: %w",
 				shootKey, managedSeed.Namespace, managedSeed.Name, err)
 		}

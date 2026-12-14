@@ -29,7 +29,9 @@ spec:
         networking.gardener.cloud/to-dns: allowed
         networking.gardener.cloud/to-runtime-apiserver: allowed
         {{- if eq (include "runtimeCluster" .) "true" }}
-        networking.resources.gardener.cloud/to-{{ if ne .Release.Namespace "garden" }}garden-{{ end }}virtual-garden-kube-apiserver-tcp-443: allowed
+        # gardener-operator deploys the runtime controller into its own namespace (runtime-extension-acl), so the
+        # virtual Garden API server in the garden namespace is always reached cross-namespace.
+        networking.resources.gardener.cloud/to-garden-virtual-garden-kube-apiserver-tcp-443: allowed
         {{- end }}
 {{ include "labels" . | indent 8 }}
     spec:
