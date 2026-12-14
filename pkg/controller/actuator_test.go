@@ -11,6 +11,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	istionetworkingv1beta1 "istio.io/client-go/pkg/apis/networking/v1beta1"
+	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv1 "k8s.io/api/autoscaling/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -774,6 +775,16 @@ var _ = Describe("findIngressGatewayGroups", func() {
 		Expect(groups[0].Labels).To(Equal(sel))
 	})
 
+	It("resolves the seed istio namespace when a virtual garden gateway Deployment matches the same selector", func() {
+		createNewIstioDeployment(istioNs, sel)
+		createNewIstioDeployment(ensureVirtualGardenIstioNamespace(), sel)
+		createNewGatewayWithHosts("obs", shootNamespace, sel, []string{"host.ingress.test"})
+		groups, err := a.findIngressGatewayGroups(ctx, logger, shootNamespace, "ingress.test")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(groups).To(HaveLen(1))
+		Expect(groups[0].Namespace).To(Equal(istioNs))
+	})
+
 	It("returns two groups for two Gateways with different selectors, ordered by selector key", func() {
 		istioNs2 := createNewIstioNamespace()
 		DeferCleanup(func() { deleteNamespace(istioNs2) })
@@ -847,3 +858,86 @@ func addRuleToSpec(extSpec *extensionspec.ExtensionSpec, action, ruleType string
 		Type:   ruleType,
 	}
 }
+
+var _ = Describe("findIstioNamespaceForExtension", func() {
+	var (
+		a              *actuator
+		shootNamespace string
+		istioNs        string
+		sel            map[string]string
+		ex             *extensionsv1alpha1.Extension
+	)
+
+	BeforeEach(func() {
+		shootNamespace = createNewShootNamespace()
+		istioNs = createNewIstioNamespace()
+		sel = map[string]string{"app": "istio-ingressgateway", "istio": istioNs}
+		a = getNewActuator()
+		ex = &extensionsv1alpha1.Extension{ObjectMeta: metav1.ObjectMeta{Name: "acl", Namespace: shootNamespace}}
+		createNewGateway(istioGatewayName, shootNamespace, sel)
+	})
+
+	AfterEach(func() {
+		deleteNamespace(shootNamespace)
+		deleteNamespace(istioNs)
+	})
+
+	It("returns the namespace of the single matching Deployment", func() {
+		createNewIstioDeployment(istioNs, sel)
+		namespace, labels, err := a.findIstioNamespaceForExtension(ctx, ex)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(namespace).To(Equal(istioNs))
+		Expect(labels).To(Equal(sel))
+	})
+
+	It("returns the seed istio namespace when a virtual garden gateway Deployment matches the same selector", func() {
+		createNewIstioDeployment(istioNs, sel)
+		createNewIstioDeployment(ensureVirtualGardenIstioNamespace(), sel)
+		namespace, labels, err := a.findIstioNamespaceForExtension(ctx, ex)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(namespace).To(Equal(istioNs))
+		Expect(labels).To(Equal(sel))
+	})
+
+	It("fails when more than one seed gateway Deployment matches the selector", func() {
+		istioNs2 := createNewIstioNamespace()
+		DeferCleanup(func() { deleteNamespace(istioNs2) })
+		createNewIstioDeployment(istioNs, sel)
+		createNewIstioDeployment(istioNs2, sel)
+		_, _, err := a.findIstioNamespaceForExtension(ctx, ex)
+		Expect(err).To(MatchError(ContainSubstring("number of deployments found is 2")))
+	})
+})
+
+var _ = Describe("filterSeedIstioIngressDeployments", func() {
+	deploymentsIn := func(namespaces ...string) []appsv1.Deployment {
+		out := make([]appsv1.Deployment, 0, len(namespaces))
+		for _, ns := range namespaces {
+			out = append(out, appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "istio-ingressgateway", Namespace: ns}})
+		}
+		return out
+	}
+	namespacesOf := func(deployments []appsv1.Deployment) []string {
+		out := make([]string, 0, len(deployments))
+		for i := range deployments {
+			out = append(out, deployments[i].Namespace)
+		}
+		return out
+	}
+
+	DescribeTable("keeps only Deployments in seed istio ingress namespaces",
+		func(namespaces, expected []string) {
+			Expect(namespacesOf(filterSeedIstioIngressDeployments(deploymentsIn(namespaces...)))).To(Equal(expected))
+		},
+		Entry("default seed gateway next to the virtual garden gateway",
+			[]string{"istio-ingress", "virtual-garden-istio-ingress"}, []string{"istio-ingress"}),
+		Entry("zonal seed gateway next to the virtual garden gateway",
+			[]string{"virtual-garden-istio-ingress", "istio-ingress--zone-a"}, []string{"istio-ingress--zone-a"}),
+		Entry("exposure class handler gateway next to the virtual garden gateway",
+			[]string{"istio-ingress-handler-internal", "virtual-garden-istio-ingress"}, []string{"istio-ingress-handler-internal"}),
+		Entry("two seed gateways stay ambiguous",
+			[]string{"istio-ingress", "istio-ingress--zone-a"}, []string{"istio-ingress", "istio-ingress--zone-a"}),
+		Entry("no seed gateway at all",
+			[]string{"virtual-garden-istio-ingress", "foo"}, []string{}),
+	)
+})
