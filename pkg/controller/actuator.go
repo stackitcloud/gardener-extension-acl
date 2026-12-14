@@ -471,7 +471,15 @@ func (a *actuator) createManagedResource(
 		return err
 	}
 
-	data := map[string][]byte{chartName: renderedChart.Manifest()}
+	// Compress the rendered manifests with brotli to keep the ManagedResource secret below the size limit, even with
+	// a large number of configured CIDRs. gardener-resource-manager decompresses secret keys with suffix '.br'.
+	registry := managedresources.NewRegistry(kubernetes.SeedScheme, kubernetes.SeedCodec, kubernetes.SeedSerializer)
+	registry.AddSerialized(chartName, renderedChart.Manifest())
+	data, err := registry.SerializedObjects()
+	if err != nil {
+		return fmt.Errorf("failed to compress rendered chart %q: %w", chartName, err)
+	}
+
 	keepObjects := false
 	forceOverwriteAnnotations := false
 	return managedresources.Create(

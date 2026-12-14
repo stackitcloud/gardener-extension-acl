@@ -1,8 +1,12 @@
 package controller
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
+
+	"github.com/andybalholm/brotli"
 
 	gardencorev1beta1 "github.com/gardener/gardener/pkg/apis/core/v1beta1"
 	extensionsv1alpha1 "github.com/gardener/gardener/pkg/apis/extensions/v1alpha1"
@@ -93,9 +97,9 @@ var _ = Describe("actuator test", func() {
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: ResourceNameSeed, Namespace: shootNamespace1}, mr)).To(Succeed())
 			secret := &corev1.Secret{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: mr.Spec.SecretRefs[0].Name, Namespace: shootNamespace1}, secret)).To(Succeed())
-			Expect(secret.Data["seed"]).To(ContainSubstring("1.2.3.4"))
-			Expect(secret.Data["seed"]).To(ContainSubstring("acl-api-" + shootNamespace1))
-			Expect(secret.Data["seed"]).To(ContainSubstring("acl-vpn-" + shootNamespace1))
+			Expect(decompressedSeedData(secret)).To(ContainSubstring("1.2.3.4"))
+			Expect(decompressedSeedData(secret)).To(ContainSubstring("acl-api-" + shootNamespace1))
+			Expect(decompressedSeedData(secret)).To(ContainSubstring("acl-vpn-" + shootNamespace1))
 		})
 
 		It("should record the last seen istio namespace in the status of the extension object", func() {
@@ -159,7 +163,7 @@ var _ = Describe("actuator test", func() {
 				Expect(k8sClient.Get(ctx, types.NamespacedName{Name: ResourceNameSeed, Namespace: shootNamespace1}, mr)).To(Succeed())
 				secret := &corev1.Secret{}
 				Expect(k8sClient.Get(ctx, types.NamespacedName{Name: mr.Spec.SecretRefs[0].Name, Namespace: shootNamespace1}, secret)).To(Succeed())
-				Expect(secret.Data["seed"]).To(ContainSubstring("acl-ingress-" + shootNamespace1 + "-0"))
+				Expect(decompressedSeedData(secret)).To(ContainSubstring("acl-ingress-" + shootNamespace1 + "-0"))
 			})
 		})
 
@@ -183,7 +187,7 @@ var _ = Describe("actuator test", func() {
 				Expect(k8sClient.Get(ctx, types.NamespacedName{Name: ResourceNameSeed, Namespace: shootNamespace1}, mr)).To(Succeed())
 				secret := &corev1.Secret{}
 				Expect(k8sClient.Get(ctx, types.NamespacedName{Name: mr.Spec.SecretRefs[0].Name, Namespace: shootNamespace1}, secret)).To(Succeed())
-				Expect(secret.Data["seed"]).NotTo(ContainSubstring("acl-ingress-" + shootNamespace1))
+				Expect(decompressedSeedData(secret)).NotTo(ContainSubstring("acl-ingress-" + shootNamespace1))
 			})
 		})
 	})
@@ -236,9 +240,9 @@ var _ = Describe("actuator test", func() {
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: ResourceNameSeed, Namespace: shootNamespace1}, mr)).To(Succeed())
 			secret := &corev1.Secret{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: mr.Spec.SecretRefs[0].Name, Namespace: shootNamespace1}, secret)).To(Succeed())
-			Expect(secret.Data["seed"]).To(ContainSubstring("1.2.3.4"))
-			Expect(secret.Data["seed"]).To(ContainSubstring(istioNamespace1))
-			Expect(secret.Data["seed"]).To(ContainSubstring("acl-vpn-" + shootNamespace1))
+			Expect(decompressedSeedData(secret)).To(ContainSubstring("1.2.3.4"))
+			Expect(decompressedSeedData(secret)).To(ContainSubstring(istioNamespace1))
+			Expect(decompressedSeedData(secret)).To(ContainSubstring("acl-vpn-" + shootNamespace1))
 
 		})
 	})
@@ -318,9 +322,9 @@ var _ = Describe("actuator test", func() {
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: ResourceNameSeed, Namespace: shootNamespace1}, mr)).To(Succeed())
 			secret := &corev1.Secret{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: mr.Spec.SecretRefs[0].Name, Namespace: shootNamespace1}, secret)).To(Succeed())
-			Expect(secret.Data["seed"]).To(ContainSubstring("1.2.3.4"))
-			Expect(secret.Data["seed"]).To(ContainSubstring("1.1.1.1"))
-			Expect(secret.Data["seed"]).To(ContainSubstring("1.1.1.2"))
+			Expect(decompressedSeedData(secret)).To(ContainSubstring("1.2.3.4"))
+			Expect(decompressedSeedData(secret)).To(ContainSubstring("1.1.1.1"))
+			Expect(decompressedSeedData(secret)).To(ContainSubstring("1.1.1.2"))
 		})
 	})
 
@@ -348,9 +352,9 @@ var _ = Describe("actuator test", func() {
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: ResourceNameSeed, Namespace: shootNamespace1}, mr)).To(Succeed())
 			secret := &corev1.Secret{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: mr.Spec.SecretRefs[0].Name, Namespace: shootNamespace1}, secret)).To(Succeed())
-			Expect(secret.Data["seed"]).To(ContainSubstring("1.2.3.4"))
-			Expect(secret.Data["seed"]).To(ContainSubstring(istioNamespace1))
-			Expect(secret.Data["seed"]).To(ContainSubstring("acl-vpn-" + shootNamespace1))
+			Expect(decompressedSeedData(secret)).To(ContainSubstring("1.2.3.4"))
+			Expect(decompressedSeedData(secret)).To(ContainSubstring(istioNamespace1))
+			Expect(decompressedSeedData(secret)).To(ContainSubstring("acl-vpn-" + shootNamespace1))
 
 			By("2) allowing for the shoot to switch to a different Istio namespace")
 			istioNamespace2 = createNewIstioNamespace()
@@ -385,11 +389,11 @@ var _ = Describe("actuator test", func() {
 			// assert
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: ResourceNameSeed, Namespace: shootNamespace1}, mr)).To(Succeed())
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: mr.Spec.SecretRefs[0].Name, Namespace: shootNamespace1}, secret)).To(Succeed())
-			Expect(secret.Data["seed"]).To(ContainSubstring(istioNamespace2))
-			Expect(secret.Data["seed"]).To(ContainSubstring("acl-vpn-" + shootNamespace1))
+			Expect(decompressedSeedData(secret)).To(ContainSubstring(istioNamespace2))
+			Expect(decompressedSeedData(secret)).To(ContainSubstring("acl-vpn-" + shootNamespace1))
 
 			By("4) should have removed the EnvoyFilter object in the ORIGINAL namespace")
-			Expect(secret.Data["seed"]).NotTo(ContainSubstring(istioNamespace1))
+			Expect(decompressedSeedData(secret)).NotTo(ContainSubstring(istioNamespace1))
 		})
 	})
 
@@ -598,8 +602,8 @@ var _ = Describe("actuator test with a configured default rule", func() {
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: ResourceNameSeed, Namespace: shootNamespace1}, mr)).To(Succeed())
 			secret := &corev1.Secret{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: mr.Spec.SecretRefs[0].Name, Namespace: shootNamespace1}, secret)).To(Succeed())
-			Expect(secret.Data["seed"]).To(ContainSubstring("5.6.7.8"))
-			Expect(secret.Data["seed"]).To(ContainSubstring("acl-api-" + shootNamespace1))
+			Expect(decompressedSeedData(secret)).To(ContainSubstring("5.6.7.8"))
+			Expect(decompressedSeedData(secret)).To(ContainSubstring("acl-api-" + shootNamespace1))
 		})
 	})
 
@@ -623,8 +627,8 @@ var _ = Describe("actuator test with a configured default rule", func() {
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: ResourceNameSeed, Namespace: shootNamespace1}, mr)).To(Succeed())
 			secret := &corev1.Secret{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: mr.Spec.SecretRefs[0].Name, Namespace: shootNamespace1}, secret)).To(Succeed())
-			Expect(secret.Data["seed"]).To(ContainSubstring("1.2.3.4"))
-			Expect(secret.Data["seed"]).NotTo(ContainSubstring("5.6.7.8"))
+			Expect(decompressedSeedData(secret)).To(ContainSubstring("1.2.3.4"))
+			Expect(decompressedSeedData(secret)).NotTo(ContainSubstring("5.6.7.8"))
 		})
 	})
 })
@@ -846,4 +850,14 @@ func addRuleToSpec(extSpec *extensionspec.ExtensionSpec, action, ruleType string
 		Action: action,
 		Type:   ruleType,
 	}
+}
+
+// decompressedSeedData returns the brotli-decompressed manifests stored in the ManagedResource secret.
+func decompressedSeedData(secret *corev1.Secret) string {
+	GinkgoHelper()
+	compressed, ok := secret.Data[v1alpha1.CompressedDataKey]
+	Expect(ok).To(BeTrue(), "secret should contain key %q", v1alpha1.CompressedDataKey)
+	data, err := io.ReadAll(brotli.NewReader(bytes.NewReader(compressed)))
+	Expect(err).NotTo(HaveOccurred())
+	return string(data)
 }
