@@ -173,7 +173,10 @@ func (a *actuator) reconcileGarden(ctx context.Context, log logr.Logger, ex *ext
 		})
 	}
 
-	data := map[string][]byte{}
+	// Compress the manifests with brotli (single key 'data.yaml.br', decompressed by gardener-resource-manager) to keep
+	// the ManagedResource secret below the API server size limit, even with a large number of configured CIDRs.
+	registry := managedresources.NewRegistry(kubernetes.SeedScheme, kubernetes.SeedCodec, kubernetes.SeedSerializer)
+	filterCount := 0
 	for _, gw := range gatewayACLs {
 		gateway, name := gw.gateway, gw.gateway.Name
 
@@ -208,11 +211,16 @@ func (a *actuator) reconcileGarden(ctx context.Context, log logr.Logger, ex *ext
 			if err != nil {
 				return err
 			}
-			data[filter.Name+".yaml"] = serialized
+			registry.AddSerialized(filter.Name+".yaml", serialized)
+			filterCount++
 		}
 	}
-	if len(data) == 0 {
+	if filterCount == 0 {
 		return fmt.Errorf("virtual Garden gateways have no servers")
+	}
+	data, err := registry.SerializedObjects()
+	if err != nil {
+		return fmt.Errorf("failed to compress virtual Garden envoy filters: %w", err)
 	}
 	return managedresources.CreateForSeed(ctx, a.client, ex.Namespace, ResourceNameGarden, false, data)
 }

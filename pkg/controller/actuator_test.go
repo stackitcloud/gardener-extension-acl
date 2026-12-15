@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/andybalholm/brotli"
 	gardencorev1beta1 "github.com/gardener/gardener/pkg/apis/core/v1beta1"
@@ -107,7 +108,19 @@ var _ = Describe("Garden ACL reconciliation", func() {
 		Expect(mr.Spec.Class).To(Equal(ptr.To("seed")))
 		secret := &corev1.Secret{}
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: mr.Spec.SecretRefs[0].Name, Namespace: namespace}, secret)).To(Succeed())
-		return secret.Data
+
+		// The manifests are brotli-compressed into a single key; split them again into one entry per EnvoyFilter.
+		Expect(secret.Data).To(HaveLen(1))
+		Expect(secret.Data).To(HaveKey("data.yaml.br"))
+		decompressed, err := io.ReadAll(brotli.NewReader(bytes.NewReader(secret.Data["data.yaml.br"])))
+		Expect(err).NotTo(HaveOccurred())
+		result := map[string][]byte{}
+		for _, doc := range strings.Split(string(decompressed), "---\n") {
+			filter := &istionetworkingv1alpha3.EnvoyFilter{}
+			Expect(yaml.Unmarshal([]byte(doc), filter)).To(Succeed())
+			result[filter.Name+".yaml"] = []byte(doc)
+		}
+		return result
 	}
 
 	It("protects the API and wildcard SNI chains without Shoot or Seed objects", func() {
