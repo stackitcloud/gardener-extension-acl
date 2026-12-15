@@ -258,7 +258,7 @@ var _ = Describe("actuator test", func() {
 				istioNamespace1,
 				corev1.ServiceStatus{},
 			)
-			Expect(a.usesProxyTypeLBService(ctx, istioNamespace1)).To(BeFalse())
+			Expect(a.needsSeedEgressCIDRs(ctx, istioNamespace1)).To(BeFalse())
 
 			updateServiceStatus(
 				istioIngressGatewayServiceName,
@@ -272,11 +272,26 @@ var _ = Describe("actuator test", func() {
 					},
 				},
 			)
-			Expect(a.usesProxyTypeLBService(ctx, istioNamespace1)).To(BeFalse())
+			Expect(a.needsSeedEgressCIDRs(ctx, istioNamespace1)).To(BeFalse())
+		})
+
+		It("should get the egressIPs if the LoadBalancer is hostname-based", func() {
+			updateServiceStatus(
+				istioIngressGatewayServiceName,
+				istioNamespace1,
+				corev1.ServiceStatus{
+					LoadBalancer: corev1.LoadBalancerStatus{
+						Ingress: []corev1.LoadBalancerIngress{{
+							Hostname: "abc.elb.eu-central-1.amazonaws.com",
+						}},
+					},
+				},
+			)
+			Expect(a.needsSeedEgressCIDRs(ctx, istioNamespace1)).To(BeTrue())
 		})
 
 		It("should get the egressIPs if the LoadBalancer IPMode is set to Proxy", func() {
-			Expect(a.usesProxyTypeLBService(ctx, istioNamespace1)).To(BeTrue())
+			Expect(a.needsSeedEgressCIDRs(ctx, istioNamespace1)).To(BeTrue())
 		})
 
 		It("should return an empty slice of egressIPs if no shoot-info ConfigMap exists", func() {

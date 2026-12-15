@@ -175,8 +175,9 @@ func (a *actuator) Reconcile(ctx context.Context, log logr.Logger, ex *extension
 	// This relies on the LB hairpinning in-cluster traffic out and back in
 	// through the Seed's egress IP, which is the common case when the LB
 	// exposes ipMode: Proxy and the CNI does not short-circuit clusterIP
-	// traffic (e.g., Cilium with bpfSocketLBHostnsOnly: true).
-	if ok, err := a.usesProxyTypeLBService(ctx, istioNamespace); err != nil {
+	// traffic (e.g., Cilium with bpfSocketLBHostnsOnly: true), or when the LB
+	// is hostname-based (e.g., AWS) and there is no LB IP to short-circuit.
+	if ok, err := a.needsSeedEgressCIDRs(ctx, istioNamespace); err != nil {
 		log.Error(err, "unable to get Istio Ingressgateway service", "namespace", istioNamespace)
 		return fmt.Errorf("unable to get istio service: %w", err)
 	} else if ok {
@@ -641,9 +642,15 @@ func (a *actuator) findIngressGatewayGroups(ctx context.Context, log logr.Logger
 	return groups, nil
 }
 
-// usesProxyTypeLBService checks the `istio-ingressgateway` LoadBalancer Service
-// selected by its labels whether it is exposing the service with the Proxy IPMode
-func (a *actuator) usesProxyTypeLBService(
+// needsSeedEgressCIDRs checks whether in-cluster traffic to the
+// `istio-ingressgateway` LoadBalancer Service leaves the cluster and re-enters
+// through the load balancer, so that Envoy sees the Seed's egress IP as source.
+// This is the case if an ingress entry
+//   - exposes the service with the Proxy IPMode, or
+//   - is hostname-based (e.g., AWS ELB/NLB). There is no LB IP that kube-proxy
+//     or the CNI could short-circuit, so clients resolve the hostname via DNS
+//     and connect to the load balancer's public IPs.
+func (a *actuator) needsSeedEgressCIDRs(
 	ctx context.Context,
 	namespace string,
 ) (bool, error) {
@@ -664,6 +671,9 @@ func (a *actuator) usesProxyTypeLBService(
 
 	for _, ing := range svc.Status.LoadBalancer.Ingress {
 		if m := ing.IPMode; m != nil && *m == corev1.LoadBalancerIPModeProxy {
+			return true, nil
+		}
+		if ing.IP == "" && ing.Hostname != "" {
 			return true, nil
 		}
 	}
