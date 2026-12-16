@@ -190,9 +190,7 @@ spec:
             - name: office-cidrs
 ```
 
-The ConfigMap needs a `data.cidrs` key with a YAML list of CIDRs, which is merged
-with the inline `cidrs` and normalized. Changes to the ConfigMap and to
-`spec.resources` trigger a new reconciliation. Only ConfigMaps are supported.
+Changes to the ConfigMap and to `spec.resources` trigger a new reconciliation.
 
 If a referenced name is not declared or its ConfigMap cannot be read, the
 reconciliation fails and the ACLs applied before stay in place, instead of

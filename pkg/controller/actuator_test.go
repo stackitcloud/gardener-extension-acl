@@ -141,6 +141,7 @@ var _ = Describe("Garden ACL reconciliation", func() {
 			filter := &istionetworkingv1alpha3.EnvoyFilter{}
 			Expect(yaml.Unmarshal(raw, filter)).To(Succeed())
 			Expect(filter.Kind).To(Equal("EnvoyFilter"))
+			Expect(filter.APIVersion).To(Equal("networking.istio.io/v1alpha3"))
 			Expect(filter.Namespace).To(Equal(istioNamespace))
 			Expect(filter.Spec.WorkloadSelector.Labels).To(Equal(gateway.Spec.Selector))
 			Expect(filter.Spec.ConfigPatches).To(HaveLen(1))

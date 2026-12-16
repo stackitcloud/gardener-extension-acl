@@ -26,7 +26,7 @@ const cidrRefsKey = "cidrs"
 // cidrRefSource looks up the ConfigMap that a cidrRef name refers to. The names are declared in the spec.resources
 // of the owner of the extension, which is either a Shoot or the Garden.
 type cidrRefSource interface {
-	configMap(ctx context.Context, name string) (*corev1.ConfigMap, error)
+	ConfigMap(ctx context.Context, name string) (*corev1.ConfigMap, error)
 }
 
 // shootCIDRRefSource resolves cidrRefs via the spec.resources of a Shoot. Gardenlet copies the referenced
@@ -37,10 +37,10 @@ type shootCIDRRefSource struct {
 	resources []gardencorev1beta1.NamedResourceReference
 }
 
-func (s shootCIDRRefSource) configMap(ctx context.Context, name string) (*corev1.ConfigMap, error) {
-	ref, err := findResourceRef(s.resources, name, "shoot")
-	if err != nil {
-		return nil, err
+func (s shootCIDRRefSource) ConfigMap(ctx context.Context, name string) (*corev1.ConfigMap, error) {
+	ref := findResourceRef(s.resources, name)
+	if ref == nil {
+		return nil, fmt.Errorf("cidrRef %q not found in shoot spec.resources", name)
 	}
 	cm := &corev1.ConfigMap{}
 	// GetObjectByReference reads the copy with Gardener's prefix for referenced resources.
@@ -57,10 +57,10 @@ type gardenCIDRRefSource struct {
 	resources []gardencorev1beta1.NamedResourceReference
 }
 
-func (s gardenCIDRRefSource) configMap(ctx context.Context, name string) (*corev1.ConfigMap, error) {
-	ref, err := findResourceRef(s.resources, name, "Garden")
-	if err != nil {
-		return nil, err
+func (s gardenCIDRRefSource) ConfigMap(ctx context.Context, name string) (*corev1.ConfigMap, error) {
+	ref := findResourceRef(s.resources, name)
+	if ref == nil {
+		return nil, fmt.Errorf("cidrRef %q not found in Garden spec.resources", name)
 	}
 	if ref.APIVersion != "v1" || ref.Kind != "ConfigMap" {
 		return nil, fmt.Errorf("cidrRef %q must refer to a ConfigMap, found %s %s", name, ref.APIVersion, ref.Kind)
@@ -73,23 +73,21 @@ func (s gardenCIDRRefSource) configMap(ctx context.Context, name string) (*corev
 	return cm, nil
 }
 
-// findResourceRef returns the reference that is declared under the given name in spec.resources of the owner.
-func findResourceRef(
-	resources []gardencorev1beta1.NamedResourceReference, name, owner string,
-) (*autoscalingv1.CrossVersionObjectReference, error) {
+// findResourceRef returns the reference that is declared under the given name in spec.resources, or nil if there is none.
+func findResourceRef(resources []gardencorev1beta1.NamedResourceReference, name string) *autoscalingv1.CrossVersionObjectReference {
 	for i := range resources {
 		if resources[i].Name == name {
-			return &resources[i].ResourceRef, nil
+			return &resources[i].ResourceRef
 		}
 	}
-	return nil, fmt.Errorf("cidrRef %q not found in %s spec.resources", name, owner)
+	return nil
 }
 
 // resolveCIDRRefs reads the CIDRs of all ConfigMaps referenced by rule.CIDRRefs and appends them to rule.Cidrs. The
 // merged list is normalized (invalid entries removed, duplicates removed, subnets of broader CIDRs collapsed).
 func resolveCIDRRefs(ctx context.Context, rule *envoyfilters.ACLRule, source cidrRefSource) error {
 	for _, ref := range rule.CIDRRefs {
-		cm, err := source.configMap(ctx, ref.Name)
+		cm, err := source.ConfigMap(ctx, ref.Name)
 		if err != nil {
 			return err
 		}
