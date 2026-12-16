@@ -257,6 +257,13 @@ gardener-operator (`GARDEN_KUBECONFIG`, enabled by
 `spec.deployment.extension.injectGardenKubeconfigInRuntimeCluster`). The
 operator manages the projected kubeconfig and renews its token.
 
+This automatic discovery requires a gardener-operator that supports
+`injectGardenKubeconfigInRuntimeCluster`
+([gardener/gardener#16002](https://github.com/gardener/gardener/pull/16002)).
+With an older operator no kubeconfig is injected, so ManagedSeed egress CIDRs are
+not added automatically; add them to `runtimeClusterValues.additionalAllowedCidrs`
+instead.
+
 The required read-only Role and RoleBinding in the virtual Garden's `garden`
 namespace are deployed by the runtime controller itself as a `ManagedResource`
 (`acl-garden-virtual`) that gardener-resource-manager applies to the virtual
