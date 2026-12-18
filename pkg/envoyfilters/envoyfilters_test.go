@@ -80,6 +80,18 @@ var _ = Describe("EnvoyFilter Unit Tests", func() {
 
 				checkIfFilterEquals(ingressEnvoyFilterSpec, "ingressEnvoyFilterSpecWithOneAllowRule.yaml")
 			})
+			It("Should create a DENY envoyFilter spec without alwaysAllowed CIDRs", func() {
+				rule := createRule("DENY", "remote_ip", "10.180.0.0/16")
+				labels := map[string]string{
+					"app":   "istio-ingressgateway",
+					"istio": "ingressgateway",
+				}
+				ingressHosts := []string{"otc-bar--foo.ingress.testseed.dev.ske.eu01.stackit.cloud"}
+				result, err := BuildIngressEnvoyFilterSpecForHelmChart(rule, ingressHosts, alwaysAllowedCIDRs, labels)
+				Expect(err).NotTo(HaveOccurred())
+
+				checkIfFilterEquals(result, "ingressEnvoyFilterSpecWithOneDenyRule.yaml")
+			})
 			It("Should not create an envoyFilter spec when there are no ingress hosts", func() {
 				rule := createRule("ALLOW", "remote_ip", "10.180.0.0/16")
 				labels := map[string]string{
@@ -95,8 +107,8 @@ var _ = Describe("EnvoyFilter Unit Tests", func() {
 
 	Describe("BuildVPNEnvoyFilterSpecForHelmChart", func() {
 		When("there is one shoot with a rule", func() {
-			It("Should create a envoyFilter spec matching the expected one", func() {
-				rule := createRule("ALLOW", "remote_ip", "10.180.0.0/16")
+			DescribeTable("Should create a envoyFilter spec matching the expected one", func(action, testFile string) {
+				rule := createRule(action, "remote_ip", "10.180.0.0/16")
 				labels := map[string]string{
 					"app":   "istio-ingressgateway",
 					"istio": "ingressgateway",
@@ -104,15 +116,18 @@ var _ = Describe("EnvoyFilter Unit Tests", func() {
 				result, err := BuildVPNEnvoyFilterSpecForHelmChart(cluster, rule, alwaysAllowedCIDRs, labels)
 				Expect(err).NotTo(HaveOccurred())
 
-				checkIfFilterEquals(result, "vpnEnvoyFilterSpecWithOneAllowRule.yaml")
-			})
+				checkIfFilterEquals(result, testFile)
+			},
+				Entry("allow rule", "allow", "vpnEnvoyFilterSpecWithOneAllowRule.yaml"),
+				Entry("deny rule", "deny", "vpnEnvoyFilterSpecWithOneDenyRule.yaml"),
+			)
 		})
 	})
 
 	Describe("BuildHTTPProxyEnvoyFilterSpecForHelmChart", func() {
 		When("there is one shoot with a rule", func() {
-			It("Should create a envoyFilter spec matching the expected one", func() {
-				rule := createRule("ALLOW", "remote_ip", "10.180.0.0/16")
+			DescribeTable("Should create a envoyFilter spec matching the expected one", func(action, testFile string) {
+				rule := createRule(action, "remote_ip", "10.180.0.0/16")
 				labels := map[string]string{
 					"app":   "istio-ingressgateway",
 					"istio": "ingressgateway",
@@ -120,8 +135,11 @@ var _ = Describe("EnvoyFilter Unit Tests", func() {
 				result, err := BuildHTTPProxyEnvoyFilterSpecForHelmChart(cluster, rule, alwaysAllowedCIDRs, labels)
 				Expect(err).NotTo(HaveOccurred())
 
-				checkIfFilterEquals(result, "httpProxyEnvoyFilterSpecWithOneAllowRule.yaml")
-			})
+				checkIfFilterEquals(result, testFile)
+			},
+				Entry("allow rule", "allow", "httpProxyEnvoyFilterSpecWithOneAllowRule.yaml"),
+				Entry("deny rule", "deny", "httpProxyEnvoyFilterSpecWithOneDenyRule.yaml"),
+			)
 		})
 	})
 
@@ -139,7 +157,6 @@ var _ = Describe("EnvoyFilter Unit Tests", func() {
 	})
 })
 
-//nolint:unparam // action currently only accepts ALLOW but that might change, so we leave the parameterization
 func createRule(action, ruleType, cidr string) *ACLRule {
 	return &ACLRule{
 		Cidrs: []string{

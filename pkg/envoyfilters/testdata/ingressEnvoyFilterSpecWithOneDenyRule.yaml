@@ -1,0 +1,28 @@
+configPatches:
+- applyTo: NETWORK_FILTER
+  match:
+    context: GATEWAY
+    listener:
+      filterChain:
+        sni: otc-bar--foo.ingress.testseed.dev.ske.eu01.stackit.cloud
+  patch:
+    operation: INSERT_FIRST
+    value:
+      name: acl-ingress
+      typed_config:
+        '@type': type.googleapis.com/envoy.extensions.filters.network.rbac.v3.RBAC
+        rules:
+          action: DENY
+          policies:
+            acl-ingress:
+              permissions:
+              - any: true
+              principals:
+              - remote_ip:
+                  address_prefix: 10.180.0.0
+                  prefix_len: 16
+        stat_prefix: envoyrbac
+workloadSelector:
+  labels:
+    app: istio-ingressgateway
+    istio: ingressgateway
