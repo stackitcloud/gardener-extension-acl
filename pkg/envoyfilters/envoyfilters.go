@@ -242,53 +242,59 @@ func buildProxyEnvoyFilterSpecForHelmChart(p httpProxyFilterOptions) (*istio_net
 			},
 		},
 	}
-	rbacFilter := &envoy_httprbacv3.RBAC{
-		RulesStatPrefix: "envoyrbac",
-		Rules: &envoy_rbacv3.RBAC{
-			Action: envoy_rbacv3.RBAC_ALLOW,
-			Policies: map[string]*envoy_rbacv3.Policy{
-				p.ShortShootID + "-inverse": {
-					Permissions: []*envoy_rbacv3.Permission{
-						{
-							Rule: &envoy_rbacv3.Permission_NotRule{
-								NotRule: &envoy_rbacv3.Permission{
-									Rule: &envoy_rbacv3.Permission_Header{
-										Header: &headerMatcher,
-									},
-								},
-							},
-						},
-					},
-					Principals: []*envoy_rbacv3.Principal{
-						{
-							Identifier: &envoy_rbacv3.Principal_RemoteIp{
-								RemoteIp: &envoy_corev3.CidrRange{
-									AddressPrefix: "0.0.0.0",
-									PrefixLen:     wrapperspb.UInt32(0),
-								},
-							},
-						},
-						{
-							Identifier: &envoy_rbacv3.Principal_RemoteIp{
-								RemoteIp: &envoy_corev3.CidrRange{
-									AddressPrefix: "::",
-									PrefixLen:     wrapperspb.UInt32(0),
-								},
-							},
-						},
+	policies := map[string]*envoy_rbacv3.Policy{
+		p.ShortShootID: {
+			Permissions: []*envoy_rbacv3.Permission{
+				{
+					Rule: &envoy_rbacv3.Permission_Header{
+						Header: &headerMatcher,
 					},
 				},
-				p.ShortShootID: {
-					Permissions: []*envoy_rbacv3.Permission{
-						{
+			},
+			Principals: ruleCIDRsToPrincipal(p.Rule, action, p.AlwaysAllowedCIDRs),
+		},
+	}
+	// The listener is shared by all shoots and every RBAC filter in the chain must pass. An ALLOW filter therefore needs
+	// the inverse policy to let other shoots' traffic through. A DENY filter only rejects matching requests and lets
+	// everything else continue, so it needs no inverse policy.
+	if action == envoy_rbacv3.RBAC_ALLOW {
+		policies[p.ShortShootID+"-inverse"] = &envoy_rbacv3.Policy{
+			Permissions: []*envoy_rbacv3.Permission{
+				{
+					Rule: &envoy_rbacv3.Permission_NotRule{
+						NotRule: &envoy_rbacv3.Permission{
 							Rule: &envoy_rbacv3.Permission_Header{
 								Header: &headerMatcher,
 							},
 						},
 					},
-					Principals: ruleCIDRsToPrincipal(p.Rule, action, p.AlwaysAllowedCIDRs),
 				},
 			},
+			Principals: []*envoy_rbacv3.Principal{
+				{
+					Identifier: &envoy_rbacv3.Principal_RemoteIp{
+						RemoteIp: &envoy_corev3.CidrRange{
+							AddressPrefix: "0.0.0.0",
+							PrefixLen:     wrapperspb.UInt32(0),
+						},
+					},
+				},
+				{
+					Identifier: &envoy_rbacv3.Principal_RemoteIp{
+						RemoteIp: &envoy_corev3.CidrRange{
+							AddressPrefix: "::",
+							PrefixLen:     wrapperspb.UInt32(0),
+						},
+					},
+				},
+			},
+		}
+	}
+	rbacFilter := &envoy_httprbacv3.RBAC{
+		RulesStatPrefix: "envoyrbac",
+		Rules: &envoy_rbacv3.RBAC{
+			Action:   action,
+			Policies: policies,
 		},
 	}
 	filterPatch := &filterPatch{
