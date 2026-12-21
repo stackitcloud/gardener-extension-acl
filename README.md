@@ -129,10 +129,11 @@ require a unique way of handling them, respectively.
       1. **Standard Policies**: Custom rules tailored for every shoot that has the ACL extension enabled.
       2. **An Inverted Policy (Bypass Rule)**: A catch-all fallback rule that explicitly matches and permits traffic for all shoots without the extension enabled.
 
-Because of the second point, we currently see no way of allowing the user to
-define multiple rules of different action types (`ALLOW` or `DENY`). Instead, we
-only support a single `ALLOW` rule per shoot, which is in our opinion the best
-trade-off to efficiently secure Kubernetes API servers.
+A `DENY` rule is rendered as a separate per-shoot RBAC filter that only rejects
+matching requests (shoot header plus the denied CIDRs) and lets everything else
+continue, so it needs no inverted policy. Every RBAC filter on the shared
+listener must pass, so `ALLOW` and `DENY` shoots coexist. We still only support
+a single rule per shoot.
 
 See [ADR02](./docs/adr/02_envoyfilter_patching.md) for a more in-depth
 discussion of the challenges we had.

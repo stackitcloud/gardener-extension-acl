@@ -1,0 +1,30 @@
+configPatches:
+  - applyTo: HTTP_FILTER
+    match:
+      context: GATEWAY
+      listener:
+        name: 0.0.0.0_8132
+    patch:
+      operation: INSERT_FIRST
+      value:
+        name: acl-tls-tunnel
+        typed_config:
+          '@type': type.googleapis.com/envoy.extensions.filters.http.rbac.v3.RBAC
+          rules:
+            action: DENY
+            policies:
+              bar--foo:
+                permissions:
+                - header:
+                    name: reversed-vpn
+                    string_match:
+                      contains: .shoot--bar--foo.
+                principals:
+                - remote_ip:
+                    address_prefix: 10.180.0.0
+                    prefix_len: 16
+          rules_stat_prefix: envoyrbac
+workloadSelector:
+  labels:
+    app: istio-ingressgateway
+    istio: ingressgateway
