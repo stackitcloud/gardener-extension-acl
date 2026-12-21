@@ -183,3 +183,18 @@ func checkIfFilterEquals(input any, relTestingFilePath string) {
 
 	Expect(actual).To(MatchJSON(goldenJSON))
 }
+
+var _ = Describe("ACLRule", func() {
+	DescribeTable("IsAllowed",
+		func(action string, expected bool) {
+			Expect((&ACLRule{Action: action}).IsAllowed()).To(Equal(expected))
+		},
+		Entry("ALLOW", "ALLOW", true),
+		Entry("allow", "allow", true),
+		Entry("Allow", "Allow", true),
+		Entry("DENY", "DENY", false),
+		Entry("deny", "deny", false),
+		Entry("empty", "", false),
+		Entry("unknown", "permit", false),
+	)
+})

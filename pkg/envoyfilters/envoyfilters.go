@@ -48,6 +48,12 @@ type ACLRule struct {
 	Type string `json:"type"`
 }
 
+// IsAllowed returns true if the rule is an ALLOW rule (limit access to the given CIDRs) and false for any other
+// action, e.g. a DENY rule. The action is compared case-insensitively, like everywhere else in the extension.
+func (r *ACLRule) IsAllowed() bool {
+	return strings.EqualFold(r.Action, "allow")
+}
+
 func (r *ACLRule) actionProto() (envoy_rbacv3.RBAC_Action, error) {
 	switch strings.ToLower(r.Action) {
 	case "deny":

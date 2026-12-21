@@ -56,6 +56,12 @@ defaultRule: {}
 
 gardener:
   version: ""
+  clusterTypes:
+    gardenRuntimeCluster: false
+    seedCluster: false
+  runtimeCluster:
+    enabled: false
+    priorityClassName: gardener-garden-system-200
 
 usablePorts:
 - 8080  # metrics
