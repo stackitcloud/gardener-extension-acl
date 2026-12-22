@@ -7,9 +7,9 @@ toolchain go1.27.5
 require (
 	github.com/andybalholm/brotli v1.3.0
 	github.com/envoyproxy/go-control-plane/envoy v1.40.0
-	github.com/gardener/gardener v1.156.0
-	github.com/gardener/gardener/hack/tools v1.156.0
-	github.com/gardener/gardener/pkg/apis v1.156.0
+	github.com/gardener/gardener v1.156.1
+	github.com/gardener/gardener/hack/tools v1.156.1
+	github.com/gardener/gardener/pkg/apis v1.156.1
 	github.com/go-logr/logr v1.4.4
 	github.com/golang/mock v1.6.0
 	github.com/onsi/ginkgo/v2 v2.37.0
@@ -220,11 +220,11 @@ require (
 	k8s.io/autoscaler/vertical-pod-autoscaler v1.8.1 // indirect
 	k8s.io/gengo/v2 v2.0.0-20260408192533-25e2208e0dc3 // indirect
 	k8s.io/klog/v2 v2.140.0 // indirect
-	k8s.io/kube-aggregator v0.37.2 // indirect
+	k8s.io/kube-aggregator v0.37.4 // indirect
 	k8s.io/kube-openapi v0.0.0-20261014044854-ca3452a79603 // indirect
-	k8s.io/kubelet v0.37.2 // indirect
-	k8s.io/metrics v0.37.2 // indirect
-	k8s.io/pod-security-admission v0.37.2 // indirect
+	k8s.io/kubelet v0.37.4 // indirect
+	k8s.io/metrics v0.37.4 // indirect
+	k8s.io/pod-security-admission v0.37.4 // indirect
 	k8s.io/streaming v0.38.0 // indirect
 	sigs.k8s.io/gateway-api v1.6.1 // indirect
 	sigs.k8s.io/json v0.0.0-20260909141634-11ed52e25bc5 // indirect
