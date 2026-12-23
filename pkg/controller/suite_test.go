@@ -111,7 +111,8 @@ func createNewIstioNamespace() string { //nolint:gocritic // no named results ne
 		ObjectMeta: metav1.ObjectMeta{
 			Name: generatedName,
 			Labels: map[string]string{
-				"istioNamespace": generatedName,
+				"istioNamespace":                        generatedName,
+				gardenercorev1beta1constants.GardenRole: gardenercorev1beta1constants.GardenRoleIstioIngress,
 			},
 		},
 	}
