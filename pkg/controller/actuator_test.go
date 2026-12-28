@@ -839,6 +839,27 @@ var _ = Describe("findIngressGatewayGroups", func() {
 		Expect(err.Error()).To(ContainSubstring("could not resolve istio namespace"))
 	})
 
+	It("ignores decoy Deployments outside of istio-ingress namespaces", func() {
+		createNewIstioDeployment(istioNs, sel)
+		createNewIstioDeployment(shootNamespace, sel) // decoy in an unlabelled namespace
+		createNewGatewayWithHosts("obs", shootNamespace, sel, []string{"host.ingress.test"})
+		groups, err := a.findIngressGatewayGroups(ctx, logger, shootNamespace, "ingress.test")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(groups).To(HaveLen(1))
+		Expect(groups[0].Namespace).To(Equal(istioNs))
+	})
+
+	It("ignores decoy Deployments when finding the istio namespace for an extension", func() {
+		createNewGateway("kube-apiserver", shootNamespace, sel)
+		createNewIstioDeployment(istioNs, sel)
+		createNewIstioDeployment(shootNamespace, sel) // decoy in an unlabelled namespace
+		ns, _, err := a.findIstioNamespaceForExtension(ctx, &extensionsv1alpha1.Extension{
+			ObjectMeta: metav1.ObjectMeta{Namespace: shootNamespace},
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(ns).To(Equal(istioNs))
+	})
+
 	It("returns error when selector matches multiple Deployments", func() {
 		createNewIstioDeployment(istioNs, sel)
 		createNewIstioDeployment(istioNs, sel) // second deployment with same labels

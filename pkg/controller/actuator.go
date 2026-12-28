@@ -552,16 +552,45 @@ func (a *actuator) findIstioNamespaceForExtension(
 
 	labelsSelector := client.MatchingLabels(gw.Spec.Selector)
 
-	deployments := appsv1.DeploymentList{}
-	err = a.client.List(ctx, &deployments, labelsSelector)
+	deployments, err := a.listGatewayDeployments(ctx, labelsSelector)
 	if err != nil {
 		return "", nil, err
 	}
-	if len(deployments.Items) != 1 {
-		return "", nil, fmt.Errorf("no istio namespace could be selected, because the number of deployments found is %d", len(deployments.Items))
+	if len(deployments) != 1 {
+		return "", nil, fmt.Errorf("no istio namespace could be selected, because the number of deployments found is %d", len(deployments))
 	}
 
-	return deployments.Items[0].Namespace, gw.Spec.Selector, nil
+	return deployments[0].Namespace, gw.Spec.Selector, nil
+}
+
+// listGatewayDeployments lists the Deployments matching the given selector, but
+// only those living in a Gardener-managed istio-ingress namespace. The selector
+// labels are public, so without this check any Deployment created anywhere on
+// the seed could make the "exactly one" lookups fail.
+func (a *actuator) listGatewayDeployments(ctx context.Context, selector client.MatchingLabels) ([]appsv1.Deployment, error) {
+	deployments := appsv1.DeploymentList{}
+	if err := a.client.List(ctx, &deployments, selector); err != nil {
+		return nil, err
+	}
+
+	var result []appsv1.Deployment
+	isIngressNamespace := map[string]bool{}
+	for i := range deployments.Items {
+		ns := deployments.Items[i].Namespace
+		ok, seen := isIngressNamespace[ns]
+		if !seen {
+			namespace := corev1.Namespace{}
+			if err := a.client.Get(ctx, client.ObjectKey{Name: ns}, &namespace); err != nil {
+				return nil, err
+			}
+			ok = namespace.Labels[v1beta1constants.GardenRole] == v1beta1constants.GardenRoleIstioIngress
+			isIngressNamespace[ns] = ok
+		}
+		if ok {
+			result = append(result, deployments.Items[i])
+		}
+	}
+	return result, nil
 }
 
 // ingressGroup holds the hosts and the istio workload selector+namespace for
@@ -618,17 +647,17 @@ func (a *actuator) findIngressGatewayGroups(ctx context.Context, log logr.Logger
 			log.Info("findIngressGatewayGroups: no ingress hosts for selector, skipping", "selector", sel)
 			continue
 		}
-		deployments := appsv1.DeploymentList{}
-		if err := a.client.List(ctx, &deployments, client.MatchingLabels(sel)); err != nil {
+		deployments, err := a.listGatewayDeployments(ctx, sel)
+		if err != nil {
 			return nil, err
 		}
-		log.Info("findIngressGatewayGroups: deployment lookup", "selector", sel, "found", len(deployments.Items))
-		if len(deployments.Items) != 1 {
-			return nil, fmt.Errorf("could not resolve istio namespace for ingress selector %v: found %d deployments", sel, len(deployments.Items))
+		log.Info("findIngressGatewayGroups: deployment lookup", "selector", sel, "found", len(deployments))
+		if len(deployments) != 1 {
+			return nil, fmt.Errorf("could not resolve istio namespace for ingress selector %v: found %d deployments", sel, len(deployments))
 		}
 		slices.Sort(hosts)
 		groups = append(groups, ingressGroup{
-			Namespace: deployments.Items[0].Namespace,
+			Namespace: deployments[0].Namespace,
 			Labels:    sel,
 			Hosts:     hosts,
 		})

@@ -21,7 +21,10 @@ using the following logic:
    defined `Gateway`.
 2. From these label selectors, we can obtain the `Namespace` where the Istio
    Ingress Gateway is deployed. This is achieved by a `LIST` operation
-   on `Deployments`, filtered by the selector labels.
+   on `Deployments`, filtered by the selector labels. Only Deployments in
+   namespaces labelled `gardener.cloud/role=istio-ingress` (set by Gardener on
+   its istio ingress namespaces) are considered, so that a Deployment with the
+   same labels elsewhere on the seed cannot break the lookup.
 
 The namespace where this Deployment runs is the target namespace for all
 `EnvoyFilters` deployed/mutated by the extension. It is also recorded in the
